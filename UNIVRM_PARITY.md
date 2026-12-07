@@ -13,10 +13,10 @@ This document tracks feature parity between **VRMRealityKit** and **UniVRM (1.0 
 ## 2. VRM 0.x & 1.0 Compatibility / Migration (`VRMCore`)
 - [x] VRM 1.0 extensions (`VRMC_vrm`, `VRMC_springBone`, `VRMC_materials_mtoon`, `VRMC_node_constraint`)
 - [x] VRM 0.x (`VRM`) → VRM 1.0 unified `VRMDocument` migration & 180° Y coordinate conversion
-- [ ] VRM 0.x non-linear `DegreeMap` curve interpolation (`LookAt`)
-- [ ] VRM 0.x MToon exact UniVRM 1.0 parameter migration (`_ShadeToony`/`_ShadeShift`, `_OutlineColorMode`, sRGB/Linear)
-- [ ] VRM 1.0 extended SpringBone colliders (`VRMC_springBone_extended_collider`: `plane`, `sphereInside`, `capsuleInside`)
-- [ ] VRM document validation report (`VRMValidator`)
+- [x] VRM 0.x non-linear `DegreeMap` curve interpolation (`LookAt`)
+- [x] VRM 0.x MToon exact UniVRM 1.0 parameter migration (`_ShadeToony`/`_ShadeShift`, `_OutlineColorMode`, sRGB/Linear)
+- [x] VRM 1.0 extended SpringBone colliders (`VRMC_springBone_extended_collider`: `plane`, `sphereInside`, `capsuleInside`)
+- [x] VRM document validation report (`VRMValidator`)
 
 ## 3. Humanoid Normalized Pose & Retargeting (`VRMCore`)
 - [x] All 55 standard VRM 1.0 humanoid bones & required 17-bone check
@@ -30,8 +30,8 @@ This document tracks feature parity between **VRMRealityKit** and **UniVRM (1.0 
 ## 5. SpringBone & Node Constraints (`VRMCore`)
 - [x] Verlet physics solver, sphere & capsule colliders, `center` space, sub-stepping, external force
 - [x] `VRMC_node_constraint` (`Roll` / `Aim` / `Rotation`) with topological sort & cycle detection
-- [ ] Extended colliders (`plane`, `sphereInside`, `capsuleInside`) collision resolution
-- [ ] Runtime dynamic external colliders API (for AR/VR hands, environment colliders)
+- [x] Extended colliders (`plane`, `sphereInside`, `capsuleInside`) collision resolution
+- [x] Runtime dynamic external colliders API (for AR/VR hands, environment colliders)
 
 ## 6. FirstPerson Auto Mesh Splitting (`VRMCore` + `VRMRealityKit`)
 - [x] Node-level visibility switching (`firstPersonOnly` / `thirdPersonOnly` / `both`)

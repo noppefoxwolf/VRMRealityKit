@@ -47,7 +47,21 @@ public struct VRMSpringBoneRuntime: Sendable {
 
     public let springBone: VRMSpringBone
     public var configuration: VRMSpringBoneConfiguration
+    /// Dynamic world-space colliders applied to all springs at runtime (e.g., VR hands).
+    public private(set) var externalColliders: [String: VRMExternalSpringBoneCollider] = [:]
     private var chains: [SpringChainState] = []
+
+    public mutating func setExternalCollider(_ collider: VRMExternalSpringBoneCollider) {
+        externalColliders[collider.id] = collider
+    }
+
+    public mutating func removeExternalCollider(id: String) {
+        externalColliders.removeValue(forKey: id)
+    }
+
+    public mutating func clearExternalColliders() {
+        externalColliders.removeAll()
+    }
 
     public init(
         springBone: VRMSpringBone,
@@ -108,17 +122,28 @@ public struct VRMSpringBoneRuntime: Sendable {
                 var nextTail = currentTailWorld + inertia + stiffness + external
                 nextTail = headWorld + vrmNormalize(nextTail - headWorld, fallback: restDirWorld) * state.boneLength
 
-                // 5. Resolve sphere & capsule collisions
+                // 5. Resolve sphere, capsule, plane, and inside collisions
                 for colIdx in colliderIndices {
                     guard colIdx >= 0, colIdx < springBone.colliders.count else { continue }
                     let collider = springBone.colliders[colIdx]
-                    nextTail = resolveCollision(
+                    guard collider.node >= 0, collider.node < graph.nodeCount else { continue }
+                    nextTail = resolveCollisionShape(
                         tail: nextTail,
                         head: headWorld,
                         boneLength: state.boneLength,
                         hitRadius: state.joint.hitRadius,
-                        collider: collider,
-                        graph: graph
+                        shape: collider.shape,
+                        colliderMatrix: graph.worldMatrices[collider.node]
+                    )
+                }
+                for extCol in externalColliders.values {
+                    nextTail = resolveCollisionShape(
+                        tail: nextTail,
+                        head: headWorld,
+                        boneLength: state.boneLength,
+                        hitRadius: state.joint.hitRadius,
+                        shape: extCol.shape,
+                        colliderMatrix: .identity
                     )
                 }
 
@@ -139,18 +164,15 @@ public struct VRMSpringBoneRuntime: Sendable {
         }
     }
 
-    private func resolveCollision(
+    private func resolveCollisionShape(
         tail: SIMD3<Float>,
         head: SIMD3<Float>,
         boneLength: Float,
         hitRadius: Float,
-        collider: VRMSpringBoneCollider,
-        graph: VRMNodeGraph
+        shape: VRMSpringBoneColliderShape,
+        colliderMatrix colMatrix: VRMMatrix4x4
     ) -> SIMD3<Float> {
-        guard collider.node >= 0, collider.node < graph.nodeCount else { return tail }
-        let colMatrix = graph.worldMatrices[collider.node]
-
-        switch collider.shape {
+        switch shape {
         case .sphere(let offset, let radius):
             let center = colMatrix.transformPoint(offset)
             let minDist = radius + hitRadius
@@ -166,15 +188,7 @@ public struct VRMSpringBoneRuntime: Sendable {
         case .capsule(let offset, let radius, let capsuleTail):
             let p0 = colMatrix.transformPoint(offset)
             let p1 = colMatrix.transformPoint(capsuleTail)
-            let seg = p1 - p0
-            let segLenSq = vrmLengthSquared(seg)
-            let closest: SIMD3<Float>
-            if segLenSq < 1e-10 {
-                closest = p0
-            } else {
-                let t = min(max(vrmDot(tail - p0, seg) / segLenSq, 0.0), 1.0)
-                closest = p0 + seg * t
-            }
+            let closest = closestPointOnSegment(point: tail, a: p0, b: p1)
             let minDist = radius + hitRadius
             let diff = tail - closest
             let distSq = vrmLengthSquared(diff)
@@ -184,7 +198,51 @@ public struct VRMSpringBoneRuntime: Sendable {
                 return head + vrmNormalize(pushed - head, fallback: dir) * boneLength
             }
             return tail
+
+        case .plane(let offset, let normal):
+            let origin = colMatrix.transformPoint(offset)
+            let worldNormal = vrmNormalize(colMatrix.transformDirection(normal), fallback: SIMD3<Float>(0, 1, 0))
+            let dist = vrmDot(tail - origin, worldNormal) - hitRadius
+            if dist < 0 {
+                let pushed = tail - worldNormal * dist
+                return head + vrmNormalize(pushed - head, fallback: worldNormal) * boneLength
+            }
+            return tail
+
+        case .sphereInside(let offset, let radius):
+            let center = colMatrix.transformPoint(offset)
+            let maxDist = max(radius - hitRadius, 0)
+            let diff = tail - center
+            let distSq = vrmLengthSquared(diff)
+            if distSq > maxDist * maxDist {
+                let dir = vrmNormalize(diff, fallback: SIMD3<Float>(0, 1, 0))
+                let pulled = center + dir * maxDist
+                return head + vrmNormalize(pulled - head, fallback: dir) * boneLength
+            }
+            return tail
+
+        case .capsuleInside(let offset, let radius, let capsuleTail):
+            let p0 = colMatrix.transformPoint(offset)
+            let p1 = colMatrix.transformPoint(capsuleTail)
+            let closest = closestPointOnSegment(point: tail, a: p0, b: p1)
+            let maxDist = max(radius - hitRadius, 0)
+            let diff = tail - closest
+            let distSq = vrmLengthSquared(diff)
+            if distSq > maxDist * maxDist {
+                let dir = vrmNormalize(diff, fallback: SIMD3<Float>(0, 1, 0))
+                let pulled = closest + dir * maxDist
+                return head + vrmNormalize(pulled - head, fallback: dir) * boneLength
+            }
+            return tail
         }
+    }
+
+    private func closestPointOnSegment(point: SIMD3<Float>, a: SIMD3<Float>, b: SIMD3<Float>) -> SIMD3<Float> {
+        let seg = b - a
+        let segLenSq = vrmLengthSquared(seg)
+        guard segLenSq >= 1e-10 else { return a }
+        let t = min(max(vrmDot(point - a, seg) / segLenSq, 0.0), 1.0)
+        return a + seg * t
     }
 
     private func toWorld(_ point: SIMD3<Float>, centerNode: Int?, graph: VRMNodeGraph) -> SIMD3<Float> {

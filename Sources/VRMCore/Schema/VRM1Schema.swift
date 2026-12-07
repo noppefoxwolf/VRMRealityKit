@@ -123,6 +123,25 @@ public struct VRM1SpringBoneExtension: Sendable, Equatable, Codable {
 public struct VRM1SpringBoneCollider: Sendable, Equatable, Codable {
     public let node: Int
     public let shape: VRM1SpringBoneColliderShape
+    public let extensions: [String: GLTFJSONValue]?
+}
+
+public struct VRM1SpringBoneExtendedColliderExtension: Sendable, Equatable, Codable {
+    public let specVersion: String
+    public let shape: VRM1SpringBoneExtendedColliderShape
+}
+
+public struct VRM1SpringBoneExtendedColliderShape: Sendable, Equatable, Codable {
+    public let sphere: VRM1SpringBoneSphere?
+    public let capsule: VRM1SpringBoneCapsule?
+    public let plane: VRM1SpringBonePlane?
+    public let sphereInside: VRM1SpringBoneSphere?
+    public let capsuleInside: VRM1SpringBoneCapsule?
+}
+
+public struct VRM1SpringBonePlane: Sendable, Equatable, Codable {
+    public let offset: [Float]?
+    public let normal: [Float]?
 }
 
 public struct VRM1SpringBoneColliderShape: Sendable, Equatable, Codable {

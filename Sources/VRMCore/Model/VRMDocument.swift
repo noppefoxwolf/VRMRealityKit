@@ -215,19 +215,62 @@ public enum VRMLookAtType: String, Sendable, Equatable, Codable {
     case expression
 }
 
+public struct VRMCurveKeyframe: Sendable, Equatable {
+    public let time: Float
+    public let value: Float
+    public let inTangent: Float
+    public let outTangent: Float
+
+    public init(time: Float, value: Float, inTangent: Float = 0, outTangent: Float = 0) {
+        self.time = time
+        self.value = value
+        self.inTangent = inTangent
+        self.outTangent = outTangent
+    }
+}
+
 public struct VRMLookAtRangeMap: Sendable, Equatable {
     public let inputMaxValue: Float
     public let outputScale: Float
+    /// Optional VRM 0.x non-linear Hermite curve keyframes (`time` in `[0, 1]`, `value` in `[0, 1]`).
+    public let curveKeyframes: [VRMCurveKeyframe]?
 
-    public init(inputMaxValue: Float = 90.0, outputScale: Float = 10.0) {
+    public init(
+        inputMaxValue: Float = 90.0,
+        outputScale: Float = 10.0,
+        curveKeyframes: [VRMCurveKeyframe]? = nil
+    ) {
         self.inputMaxValue = inputMaxValue
         self.outputScale = outputScale
+        self.curveKeyframes = curveKeyframes
     }
 
     /// Maps an input angle (in degrees, `>= 0`) into the output range (degrees for bone, weight for expression).
     public func evaluate(degrees: Float) -> Float {
-        let clamped = min(max(degrees, 0), max(inputMaxValue, 1e-4))
-        return (clamped / max(inputMaxValue, 1e-4)) * outputScale
+        let maxIn = max(inputMaxValue, 1e-4)
+        let t = min(max(degrees, 0), maxIn) / maxIn
+        guard let keys = curveKeyframes, keys.count >= 2 else {
+            return t * outputScale
+        }
+        if t <= keys[0].time { return keys[0].value * outputScale }
+        if t >= keys[keys.count - 1].time { return keys[keys.count - 1].value * outputScale }
+        for i in 0..<(keys.count - 1) {
+            let k0 = keys[i]
+            let k1 = keys[i + 1]
+            if t >= k0.time && t <= k1.time {
+                let dt = max(k1.time - k0.time, 1e-5)
+                let u = (t - k0.time) / dt
+                let u2 = u * u
+                let u3 = u2 * u
+                let h00 = 2 * u3 - 3 * u2 + 1
+                let h10 = u3 - 2 * u2 + u
+                let h01 = -2 * u3 + 3 * u2
+                let h11 = u3 - u2
+                let val = h00 * k0.value + h10 * dt * k0.outTangent + h01 * k1.value + h11 * dt * k1.inTangent
+                return val * outputScale
+            }
+        }
+        return t * outputScale
     }
 }
 
@@ -290,6 +333,20 @@ public struct VRMFirstPerson: Sendable, Equatable {
 public enum VRMSpringBoneColliderShape: Sendable, Equatable {
     case sphere(offset: SIMD3<Float>, radius: Float)
     case capsule(offset: SIMD3<Float>, radius: Float, tail: SIMD3<Float>)
+    case plane(offset: SIMD3<Float>, normal: SIMD3<Float>)
+    case sphereInside(offset: SIMD3<Float>, radius: Float)
+    case capsuleInside(offset: SIMD3<Float>, radius: Float, tail: SIMD3<Float>)
+}
+
+/// World-space dynamic collider attached at runtime (e.g., VR hands or scene geometry).
+public struct VRMExternalSpringBoneCollider: Sendable, Equatable, Identifiable {
+    public let id: String
+    public var shape: VRMSpringBoneColliderShape
+
+    public init(id: String, shape: VRMSpringBoneColliderShape) {
+        self.id = id
+        self.shape = shape
+    }
 }
 
 public struct VRMSpringBoneCollider: Sendable, Equatable {

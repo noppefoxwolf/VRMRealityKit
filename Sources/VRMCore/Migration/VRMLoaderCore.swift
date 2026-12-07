@@ -170,6 +170,34 @@ public enum VRMLoaderCore {
 
     private static func convertVRM1SpringBone(_ sb: VRM1SpringBoneExtension) -> VRMSpringBone {
         let colliders: [VRMSpringBoneCollider] = sb.colliders.compactMap { c in
+            if let extRaw = c.extensions?["VRMC_springBone_extended_collider"],
+               let ext = try? extRaw.decode(VRM1SpringBoneExtendedColliderExtension.self) {
+                if let plane = ext.shape.plane {
+                    return VRMSpringBoneCollider(
+                        node: c.node,
+                        shape: .plane(
+                            offset: vec3(plane.offset, default: .zero),
+                            normal: vrmNormalize(vec3(plane.normal, default: SIMD3<Float>(0, 1, 0)))
+                        )
+                    )
+                }
+                if let si = ext.shape.sphereInside {
+                    return VRMSpringBoneCollider(
+                        node: c.node,
+                        shape: .sphereInside(offset: vec3(si.offset, default: .zero), radius: si.radius ?? 0)
+                    )
+                }
+                if let ci = ext.shape.capsuleInside {
+                    return VRMSpringBoneCollider(
+                        node: c.node,
+                        shape: .capsuleInside(
+                            offset: vec3(ci.offset, default: .zero),
+                            radius: ci.radius ?? 0,
+                            tail: vec3(ci.tail, default: .zero)
+                        )
+                    )
+                }
+            }
             if let sphere = c.shape.sphere {
                 return VRMSpringBoneCollider(
                     node: c.node,
@@ -410,22 +438,10 @@ public enum VRMLoaderCore {
         let lookAt = VRMLookAt(
             offsetFromHeadBone: lookAtOffset1,
             type: lookAtType,
-            rangeMapHorizontalInner: VRMLookAtRangeMap(
-                inputMaxValue: fp0?.lookAtHorizontalInner?.xRange ?? 90,
-                outputScale: fp0?.lookAtHorizontalInner?.yRange ?? 10
-            ),
-            rangeMapHorizontalOuter: VRMLookAtRangeMap(
-                inputMaxValue: fp0?.lookAtHorizontalOuter?.xRange ?? 90,
-                outputScale: fp0?.lookAtHorizontalOuter?.yRange ?? 10
-            ),
-            rangeMapVerticalDown: VRMLookAtRangeMap(
-                inputMaxValue: fp0?.lookAtVerticalDown?.xRange ?? 90,
-                outputScale: fp0?.lookAtVerticalDown?.yRange ?? 10
-            ),
-            rangeMapVerticalUp: VRMLookAtRangeMap(
-                inputMaxValue: fp0?.lookAtVerticalUp?.xRange ?? 90,
-                outputScale: fp0?.lookAtVerticalUp?.yRange ?? 10
-            )
+            rangeMapHorizontalInner: makeRangeMap(from: fp0?.lookAtHorizontalInner),
+            rangeMapHorizontalOuter: makeRangeMap(from: fp0?.lookAtHorizontalOuter),
+            rangeMapVerticalDown: makeRangeMap(from: fp0?.lookAtVerticalDown),
+            rangeMapVerticalUp: makeRangeMap(from: fp0?.lookAtVerticalUp)
         )
 
         var fpAnnotations: [VRMFirstPersonAnnotation] = []
@@ -590,9 +606,7 @@ public enum VRMLoaderCore {
 
             let toony0 = p.floatProperties["_ShadeToony"] ?? 0.9
             let shift0 = p.floatProperties["_ShadeShift"] ?? 0.0
-            // UniVRM 0.x -> 1.0 MToon parameter migration
-            let shadingShift1 = min(max(shift0, -1.0), 1.0)
-            let shadingToony1 = min(max(toony0, 0.0), 1.0)
+            let (shadingShift1, shadingToony1) = migrateMToon0Shading(shift0: shift0, toony0: toony0)
 
             let outlineModeRaw = Int(p.floatProperties["_OutlineWidthMode"] ?? 0)
             let outlineMode: VRMMToonOutlineWidthMode
@@ -667,7 +681,7 @@ public enum VRMLoaderCore {
                 outlineWidthFactor: outlineWidthFactor,
                 outlineWidthMultiplyTextureIndex: p.textureProperties["_OutlineWidthTexture"],
                 outlineColorFactor: outlineColor,
-                outlineLightingMixFactor: p.floatProperties["_OutlineLightingMix"] ?? 1.0,
+                outlineLightingMixFactor: Int(p.floatProperties["_OutlineColorMode"] ?? 0) == 0 ? 0.0 : (p.floatProperties["_OutlineLightingMix"] ?? 1.0),
                 uvAnimationMaskTextureIndex: p.textureProperties["_UvAnimMaskTexture"],
                 uvAnimationScrollXSpeedFactor: p.floatProperties["_UvAnimScrollX"] ?? 0.0,
                 uvAnimationScrollYSpeedFactor: p.floatProperties["_UvAnimScrollY"] ?? 0.0,
@@ -676,6 +690,41 @@ public enum VRMLoaderCore {
                 textureOffset: uvOffset
             ))
         }
+    }
+
+    /// Exact algebraic migration from MToon 0.x (`_ShadeShift`, `_ShadeToony`) to MToon 1.0
+    /// (`shadingShiftFactor`, `shadingToonyFactor`), preserving identical ramp `[edge0, edge1]`.
+    public static func migrateMToon0Shading(shift0: Float, toony0: Float) -> (shadingShift: Float, shadingToony: Float) {
+        let clampedToony = min(max(toony0, 0.0), 1.0)
+        let clampedShift = min(max(shift0, -1.0), 1.0)
+        let min0 = clampedShift
+        let max0 = clampedShift + (1.0 - clampedShift) * (1.0 - clampedToony)
+        let center = (min0 + max0) * 0.5
+        let halfWidth = (max0 - min0) * 0.5
+        let shift1 = min(max(-center, -1.0), 1.0)
+        let toony1 = min(max(1.0 - halfWidth, 0.0), 1.0)
+        return (shift1, toony1)
+    }
+
+    private static func makeRangeMap(from degreeMap: VRM0DegreeMap?) -> VRMLookAtRangeMap {
+        var keyframes: [VRMCurveKeyframe]?
+        if let curve = degreeMap?.curve, curve.count >= 8, curve.count % 4 == 0 {
+            var parsed: [VRMCurveKeyframe] = []
+            for i in stride(from: 0, to: curve.count, by: 4) {
+                parsed.append(VRMCurveKeyframe(
+                    time: curve[i],
+                    value: curve[i + 1],
+                    inTangent: curve[i + 2],
+                    outTangent: curve[i + 3]
+                ))
+            }
+            keyframes = parsed
+        }
+        return VRMLookAtRangeMap(
+            inputMaxValue: degreeMap?.xRange ?? 90,
+            outputScale: degreeMap?.yRange ?? 10,
+            curveKeyframes: keyframes
+        )
     }
 
     // MARK: - Vector Helpers
