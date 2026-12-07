@@ -40,7 +40,7 @@ public struct VRMLoadOptions {
 public struct VRMModel {
     /// The root RealityKit `Entity` containing the VRM hierarchy and `VRMComponent`.
     public let entity: Entity
-    /// High-level controller for expressions, LookAt, humanoid poses, and SpringBones.
+    /// High-level controller for expressions, LookAt, humanoid poses, VRMA animations, and SpringBones.
     public let controller: VRMController
     /// Normalized VRM 1.0 document (including metadata, humanoid map, and extensions).
     public let document: VRMDocument
@@ -69,7 +69,6 @@ public enum VRMLoader {
         data: Data,
         options: VRMLoadOptions = .default
     ) async throws -> VRMModel {
-        // Parse GLB + migrate VRM 0.x -> 1.0 off the main actor
         let document = try await Task.detached(priority: .userInitiated) {
             try VRMLoaderCore.load(data: data)
         }.value
@@ -101,12 +100,14 @@ public enum VRMLoader {
 
         let rootEntity = Entity()
         rootEntity.name = document.meta.name
+        let sortGroup = ModelSortGroup(depthPass: .prePass)
 
         var nodeEntities: [Int: Entity] = [:]
+        var firstPersonHiddenEntities: [Entity] = []
         var skinnedBindings: [VRMSkinnedMeshBinding] = []
         var morphBindings: [VRMMorphMeshBinding] = []
+        var materialBindings: [VRMMaterialSlotBinding] = []
 
-        // Create entities for all glTF nodes
         for (nodeIdx, gltfNode) in document.gltf.nodes.enumerated() {
             let entity: Entity
             if let meshIdx = gltfNode.mesh, meshIdx >= 0, meshIdx < document.gltf.meshes.count {
@@ -117,6 +118,21 @@ public enum VRMLoader {
                     builtMaterials: builtMaterials
                 )
                 let modelEntity = ModelEntity(mesh: built.meshResource, materials: built.materials)
+
+                // Apply ModelSortGroupComponent from MToon renderQueueOffsetNumber
+                let gltfMesh = document.gltf.meshes[meshIdx]
+                let matIndices: [Int] = gltfMesh.primitives.map { $0.material ?? -1 }
+                if let maxOrder = matIndices.compactMap({ idx -> Int? in
+                    idx >= 0 && idx < builtMaterials.count ? builtMaterials[idx].renderOrderOffset : nil
+                }).max(), maxOrder != 0 {
+                    modelEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
+                }
+
+                materialBindings.append(VRMMaterialSlotBinding(
+                    entity: modelEntity,
+                    materialIndices: matIndices,
+                    baseMaterials: built.materials
+                ))
 
                 if let skelID = built.skeletonID {
                     let jointNames = built.jointNodeIndices.enumerated().map { jIdx, nIdx in
@@ -141,7 +157,6 @@ public enum VRMLoader {
                     ))
                 }
 
-                // Attach outline pass entity if enabled and any primitive has an outline material
                 if options.enableOutline, built.outlineMaterials.contains(where: { $0 != nil }) {
                     let outlineMats: [any Material] = built.outlineMaterials.map {
                         $0 ?? UnlitMaterial(color: .clear)
@@ -166,7 +181,6 @@ public enum VRMLoader {
             nodeEntities[nodeIdx] = entity
         }
 
-        // Wire parent-child hierarchy
         for (nodeIdx, entity) in nodeEntities {
             if let parentIdx = pipeline.nodeGraph.parents[nodeIdx],
                let parentEntity = nodeEntities[parentIdx] {
@@ -176,13 +190,25 @@ public enum VRMLoader {
             }
         }
 
+        // Identify auto-annotated head descendant meshes for first-person hiding
+        if let headNode = document.humanoid.nodeIndex(for: .head) {
+            let headDescendants = VRMFirstPersonSplitter.collectHeadDescendantNodes(headNode: headNode, graph: pipeline.nodeGraph)
+            for ann in document.firstPerson.meshAnnotations where ann.type == .auto {
+                if headDescendants.contains(ann.node), let ent = nodeEntities[ann.node] {
+                    firstPersonHiddenEntities.append(ent)
+                }
+            }
+        }
+
         let controller = VRMController(
             document: document,
             rootEntity: rootEntity,
             pipeline: pipeline,
             nodeEntities: nodeEntities,
+            firstPersonHiddenEntities: firstPersonHiddenEntities,
             skinnedBindings: skinnedBindings,
             morphBindings: morphBindings,
+            materialBindings: materialBindings,
             initialViewMode: options.initialViewMode
         )
 

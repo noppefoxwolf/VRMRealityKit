@@ -26,10 +26,13 @@ public struct VRMBuiltMaterial: @unchecked Sendable {
     public let surface: any Material
     /// Optional back-face outline material when MToon outline is enabled.
     public let outline: (any Material)?
+    /// Render queue sorting offset derived from MToon `renderQueueOffsetNumber` & `transparentWithZWrite`.
+    public let renderOrderOffset: Int
 
-    public init(surface: any Material, outline: (any Material)? = nil) {
+    public init(surface: any Material, outline: (any Material)? = nil, renderOrderOffset: Int = 0) {
         self.surface = surface
         self.outline = outline
+        self.renderOrderOffset = renderOrderOffset
     }
 }
 
@@ -86,7 +89,7 @@ public final class VRMTextureCache {
     }
 }
 
-/// Default `VRMMaterialFactory` supporting MToon 1.0 Metal `CustomMaterial` (iOS/macOS)
+/// Default `VRMMaterialFactory` supporting full MToon 1.0 Metal `CustomMaterial` (iOS/macOS)
 /// and PBR/Unlit materials across all Apple platforms (including visionOS).
 @MainActor
 public final class VRMDefaultMaterialFactory: VRMMaterialFactory {
@@ -123,6 +126,11 @@ public final class VRMDefaultMaterialFactory: VRMMaterialFactory {
     // MARK: - MToon Builder
 
     private func buildMToon(_ mtoon: VRMMToonMaterial, textures: VRMTextureCache) throws -> VRMBuiltMaterial {
+        let baseQueueOffset = mtoon.alphaMode == .blend
+            ? (mtoon.transparentWithZWrite ? 100 : 200)
+            : 0
+        let renderOrder = baseQueueOffset + mtoon.renderQueueOffsetNumber
+
         #if !os(visionOS) && canImport(Metal)
         if strategy == .automatic, let library = metalLibrary {
             let surfaceShader = CustomMaterial.SurfaceShader(named: "mtoonSurfaceShader", in: library)
@@ -150,6 +158,18 @@ public final class VRMDefaultMaterialFactory: VRMMaterialFactory {
                 material.custom.texture = CustomMaterial.Texture(shadeTex)
             }
 
+            // MatCap texture -> specular slot; Rim multiply -> roughness slot; UV mask -> AO slot
+            if let matcapTex = textures.texture(at: mtoon.matcapTextureIndex, semantic: .color) {
+                material.specular = CustomMaterial.Specular(texture: .init(matcapTex))
+            }
+            if let rimTex = textures.texture(at: mtoon.rimMultiplyTextureIndex, semantic: .color) {
+                material.roughness = CustomMaterial.Roughness(texture: .init(rimTex))
+            }
+            if let uvMaskTex = textures.texture(at: mtoon.uvAnimationMaskTextureIndex, semantic: .raw) {
+                material.ambientOcclusion = CustomMaterial.AmbientOcclusion(texture: .init(uvMaskTex))
+            }
+
+            // Pack MToon 1.0 scalar factors into CustomMaterial parameter slots
             let cutoff: Float = (mtoon.alphaMode == .mask) ? mtoon.alphaCutoff : -1.0
             material.custom.value = SIMD4<Float>(
                 mtoon.shadingShiftFactor,
@@ -157,11 +177,18 @@ public final class VRMDefaultMaterialFactory: VRMMaterialFactory {
                 mtoon.parametricRimFresnelPowerFactor,
                 cutoff
             )
+            material.metallic = CustomMaterial.Metallic(scale: mtoon.parametricRimLiftFactor)
+            material.roughness = CustomMaterial.Roughness(scale: mtoon.giEqualizationFactor)
+            material.specular = CustomMaterial.Specular(scale: mtoon.uvAnimationScrollXSpeedFactor)
+            material.clearcoat = CustomMaterial.Clearcoat(scale: mtoon.uvAnimationScrollYSpeedFactor)
+            material.clearcoatRoughness = CustomMaterial.ClearcoatRoughness(scale: mtoon.uvAnimationRotationSpeedFactor)
+            material.anisotropyLevel = CustomMaterial.AnisotropyLevel(scale: mtoon.rimLightingMixFactor)
 
             material.faceCulling = mtoon.doubleSided ? .none : .back
             if mtoon.alphaMode == .blend {
                 material.blending = .transparent(opacity: .init(floatLiteral: mtoon.baseColorFactor.w))
             }
+            material.writesDepth = (mtoon.alphaMode != .blend) || mtoon.transparentWithZWrite
 
             var outlineMaterial: (any Material)?
             if mtoon.outlineWidthMode != .none && mtoon.outlineWidthFactor > 0 {
@@ -175,15 +202,20 @@ public final class VRMDefaultMaterialFactory: VRMMaterialFactory {
                 outline.faceCulling = .front
                 outline.baseColor = material.baseColor
                 let modeVal: Float = (mtoon.outlineWidthMode == .screenCoordinates) ? 2.0 : 1.0
-                outline.custom.value = SIMD4<Float>(mtoon.outlineWidthFactor, modeVal, 0, cutoff)
+                outline.custom.value = SIMD4<Float>(
+                    mtoon.outlineWidthFactor,
+                    modeVal,
+                    mtoon.outlineLightingMixFactor,
+                    cutoff
+                )
                 outlineMaterial = outline
             }
 
-            return VRMBuiltMaterial(surface: material, outline: outlineMaterial)
+            return VRMBuiltMaterial(surface: material, outline: outlineMaterial, renderOrderOffset: renderOrder)
         }
         #endif
 
-        // Fallback (visionOS or `.standardOnly`): PhysicallyBasedMaterial / UnlitMaterial
+        // Fallback (visionOS or `.standardOnly`): PhysicallyBasedMaterial
         var fallback = PhysicallyBasedMaterial()
         let tint = colorFromSIMD4(mtoon.baseColorFactor)
         if let baseTex = textures.texture(at: mtoon.baseColorTextureIndex, semantic: .color) {
@@ -200,7 +232,7 @@ public final class VRMDefaultMaterialFactory: VRMMaterialFactory {
         if mtoon.alphaMode == .blend {
             fallback.blending = .transparent(opacity: .init(floatLiteral: mtoon.baseColorFactor.w))
         }
-        return VRMBuiltMaterial(surface: fallback, outline: nil)
+        return VRMBuiltMaterial(surface: fallback, outline: nil, renderOrderOffset: renderOrder)
     }
 
     // MARK: - Standard PBR & Unlit Builders
@@ -240,12 +272,82 @@ public final class VRMDefaultMaterialFactory: VRMMaterialFactory {
         return mat
     }
 
-    private func colorFromSIMD4(_ v: SIMD4<Float>) -> PhysicallyBasedMaterial.BaseColor.Tint {
+    static func colorFromSIMD4(_ v: SIMD4<Float>) -> PhysicallyBasedMaterial.BaseColor.Tint {
         #if canImport(UIKit)
         return .init(red: CGFloat(v.x), green: CGFloat(v.y), blue: CGFloat(v.z), alpha: CGFloat(v.w))
         #elseif canImport(AppKit)
         return .init(srgbRed: CGFloat(v.x), green: CGFloat(v.y), blue: CGFloat(v.z), alpha: CGFloat(v.w))
         #endif
+    }
+}
+
+/// Applies runtime Expression material color & texture transform overrides onto RealityKit `Material`s.
+@MainActor
+enum VRMMaterialRuntimeUpdater {
+    static func applyColorOverride(
+        _ override: VRMMaterialColorOverride,
+        to material: any Material,
+        baseMaterial: VRMMaterial
+    ) -> any Material {
+        let w = min(max(override.weight, 0), 1)
+        guard w > 0 else { return material }
+
+        let baseColor: SIMD4<Float>
+        switch baseMaterial {
+        case .mtoon(let m): baseColor = m.baseColorFactor
+        case .pbr(let s), .unlit(let s): baseColor = s.baseColorFactor
+        }
+
+        let blended = baseColor + (override.targetValue - baseColor) * w
+        let tint = VRMDefaultMaterialFactory.colorFromSIMD4(blended)
+
+        #if !os(visionOS) && canImport(Metal)
+        if var custom = material as? CustomMaterial {
+            if override.type == .color {
+                custom.baseColor.tint = tint
+            }
+            return custom
+        }
+        #endif
+
+        if var pbr = material as? PhysicallyBasedMaterial {
+            if override.type == .color {
+                pbr.baseColor.tint = tint
+            }
+            return pbr
+        }
+        if var unlit = material as? UnlitMaterial {
+            if override.type == .color {
+                unlit.color.tint = tint
+            }
+            return unlit
+        }
+        return material
+    }
+
+    static func applyTextureTransform(
+        _ transform: VRMTextureTransformOverride,
+        to material: any Material
+    ) -> any Material {
+        let rkTransform = MaterialParameters.TextureCoordinateTransform(
+            offset: transform.offset,
+            scale: transform.scale
+        )
+        #if !os(visionOS) && canImport(Metal)
+        if var custom = material as? CustomMaterial {
+            custom.textureCoordinateTransform = rkTransform
+            return custom
+        }
+        #endif
+        if var pbr = material as? PhysicallyBasedMaterial {
+            pbr.textureCoordinateTransform = rkTransform
+            return pbr
+        }
+        if var unlit = material as? UnlitMaterial {
+            unlit.textureCoordinateTransform = rkTransform
+            return unlit
+        }
+        return material
     }
 }
 #endif

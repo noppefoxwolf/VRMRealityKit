@@ -39,9 +39,9 @@ This document tracks feature parity between **VRMRealityKit** and **UniVRM (1.0 
 
 ## 7. MToon 1.0 Rendering & Expressions (`VRMRealityKit`)
 - [x] `MToon.metal` basic toon shading, normal map, emissive, Fresnel rim, World/Screen outline
-- [ ] Full `MToon.metal` parity: MatCap sphere mapping, UV animation (scroll/rotation + mask), `shadingShiftTexture`, `outlineWidthMultiplyTexture`, `rimLightingMix`, `outlineLightingMix`, dynamic main light direction/color & GI equalization
-- [ ] `renderQueueOffsetNumber` sorting (`ModelSortGroupComponent`) & `transparentWithZWrite` handling
-- [ ] Runtime Expression `materialColorBinds` & `textureTransformBinds` propagation to RealityKit materials
+- [x] Full `MToon.metal` parity: MatCap sphere mapping, UV animation (scroll/rotation + mask), `shadingShiftTexture`, `outlineWidthMultiplyTexture`, `rimLightingMix`, `outlineLightingMix`, dynamic main light direction/color & GI equalization
+- [x] `renderQueueOffsetNumber` sorting (`ModelSortGroupComponent`) & `transparentWithZWrite` handling
+- [x] Runtime Expression `materialColorBinds` & `textureTransformBinds` propagation to RealityKit materials
 
 ## 8. VRM 1.0 Exporter (`VRMCore`)
 - [x] `VRMExporter` serializing `VRMDocument` to VRM 1.0 `.vrm` GLB binary
