@@ -1,0 +1,697 @@
+import Foundation
+import VRMGLTF
+
+/// Loads `.vrm` binary data (both VRM 0.x and VRM 1.0) and normalizes it into a unified `VRMDocument`.
+public enum VRMLoaderCore {
+    public static func load(data: Data) throws -> VRMDocument {
+        let glb: GLBContainer
+        do {
+            glb = try GLBParser.parse(data)
+        } catch {
+            throw VRMError.invalidGLB(error)
+        }
+
+        let gltf: GLTFDocument
+        do {
+            gltf = try GLTFDocument.decode(from: glb.jsonChunk)
+        } catch {
+            throw VRMError.invalidJSON(String(describing: error))
+        }
+
+        if let vrm1Raw = gltf.extensions?["VRMC_vrm"] {
+            let vrm1 = try vrm1Raw.decode(VRM1Extension.self)
+            return try buildFromVRM1(vrm1: vrm1, gltf: gltf, binaryChunk: glb.binaryChunk)
+        }
+
+        if let vrm0Raw = gltf.extensions?["VRM"] {
+            let vrm0 = try vrm0Raw.decode(VRM0Extension.self)
+            return buildFromVRM0(vrm0: vrm0, gltf: gltf, binaryChunk: glb.binaryChunk)
+        }
+
+        throw VRMError.missingVRMExtension
+    }
+
+    public static func load(contentsOf url: URL) throws -> VRMDocument {
+        let data = try Data(contentsOf: url)
+        return try load(data: data)
+    }
+
+    // MARK: - VRM 1.0 Builder
+
+    private static func buildFromVRM1(
+        vrm1: VRM1Extension,
+        gltf: GLTFDocument,
+        binaryChunk: Data?
+    ) throws -> VRMDocument {
+        let meta = VRMMeta(
+            name: vrm1.meta.name,
+            version: vrm1.meta.version,
+            authors: vrm1.meta.authors,
+            copyrightInformation: vrm1.meta.copyrightInformation,
+            contactInformation: vrm1.meta.contactInformation,
+            references: vrm1.meta.references ?? [],
+            thumbnailImageIndex: vrm1.meta.thumbnailImage,
+            licenseURL: vrm1.meta.licenseUrl,
+            avatarPermission: vrm1.meta.avatarPermission,
+            allowExcessivelyViolentUsage: vrm1.meta.allowExcessivelyViolentUsage ?? false,
+            allowExcessivelySexualUsage: vrm1.meta.allowExcessivelySexualUsage ?? false,
+            commercialUsage: vrm1.meta.commercialUsage,
+            allowRedistribution: vrm1.meta.allowRedistribution ?? false,
+            modification: vrm1.meta.modification
+        )
+
+        var boneMap: [VRMHumanoidBone: Int] = [:]
+        for (name, bone) in vrm1.humanoid.humanBones {
+            if let mapped = VRMHumanoidBone(vrmName: name) {
+                boneMap[mapped] = bone.node
+            }
+        }
+        let humanoid = VRMHumanoid(humanBones: boneMap)
+
+        var expressions: [VRMExpressionKey: VRMExpression] = [:]
+        if let presets = vrm1.expressions?.preset {
+            for (name, expr) in presets {
+                if let preset = VRMExpressionPreset(rawValue: name) {
+                    expressions[.preset(preset)] = convertVRM1Expression(expr)
+                } else {
+                    expressions[.custom(name)] = convertVRM1Expression(expr)
+                }
+            }
+        }
+        if let customs = vrm1.expressions?.custom {
+            for (name, expr) in customs {
+                expressions[.custom(name)] = convertVRM1Expression(expr)
+            }
+        }
+
+        let lookAt = convertVRM1LookAt(vrm1.lookAt)
+        let firstPerson = VRMFirstPerson(
+            meshAnnotations: (vrm1.firstPerson?.meshAnnotations ?? []).map {
+                VRMFirstPersonAnnotation(
+                    node: $0.node,
+                    type: VRMFirstPersonType(rawValue: $0.type) ?? .auto
+                )
+            }
+        )
+
+        let springBone: VRMSpringBone
+        if let sbRaw = gltf.extensions?["VRMC_springBone"] {
+            let sb1 = try sbRaw.decode(VRM1SpringBoneExtension.self)
+            springBone = convertVRM1SpringBone(sb1)
+        } else {
+            springBone = .empty
+        }
+
+        let materials = gltf.materials.map { convertVRM1Material($0) }
+        let nodeConstraints = extractNodeConstraints(from: gltf)
+
+        return VRMDocument(
+            version: .vrm1(specVersion: vrm1.specVersion),
+            gltf: gltf,
+            binaryChunk: binaryChunk,
+            requiresVRM0CoordinateConversion: false,
+            meta: meta,
+            humanoid: humanoid,
+            expressions: expressions,
+            lookAt: lookAt,
+            firstPerson: firstPerson,
+            springBone: springBone,
+            materials: materials,
+            nodeConstraints: nodeConstraints
+        )
+    }
+
+    private static func convertVRM1Expression(_ e: VRM1Expression) -> VRMExpression {
+        VRMExpression(
+            morphTargetBinds: (e.morphTargetBinds ?? []).map {
+                VRMMorphTargetBind(node: $0.node, index: $0.index, weight: $0.weight)
+            },
+            materialColorBinds: (e.materialColorBinds ?? []).compactMap { bind in
+                guard let type = VRMMaterialColorType(rawValue: bind.type) else { return nil }
+                return VRMMaterialColorBind(material: bind.material, type: type, targetValue: vec4(bind.targetValue, default: SIMD4<Float>(1, 1, 1, 1)))
+            },
+            textureTransformBinds: (e.textureTransformBinds ?? []).map { bind in
+                VRMTextureTransformBind(
+                    material: bind.material,
+                    scale: vec2(bind.scale, default: SIMD2<Float>(1, 1)),
+                    offset: vec2(bind.offset, default: .zero)
+                )
+            },
+            isBinary: e.isBinary ?? false,
+            overrideBlink: VRMExpressionOverrideType(rawValue: e.overrideBlink ?? "none") ?? .none,
+            overrideLookAt: VRMExpressionOverrideType(rawValue: e.overrideLookAt ?? "none") ?? .none,
+            overrideMouth: VRMExpressionOverrideType(rawValue: e.overrideMouth ?? "none") ?? .none
+        )
+    }
+
+    private static func convertVRM1LookAt(_ l: VRM1LookAt?) -> VRMLookAt {
+        guard let l else { return .default }
+        return VRMLookAt(
+            offsetFromHeadBone: vec3(l.offsetFromHeadBone, default: SIMD3<Float>(0, 0.06, 0)),
+            type: VRMLookAtType(rawValue: l.type ?? "bone") ?? .bone,
+            rangeMapHorizontalInner: VRMLookAtRangeMap(
+                inputMaxValue: l.rangeMapHorizontalInner?.inputMaxValue ?? 90,
+                outputScale: l.rangeMapHorizontalInner?.outputScale ?? 10
+            ),
+            rangeMapHorizontalOuter: VRMLookAtRangeMap(
+                inputMaxValue: l.rangeMapHorizontalOuter?.inputMaxValue ?? 90,
+                outputScale: l.rangeMapHorizontalOuter?.outputScale ?? 10
+            ),
+            rangeMapVerticalDown: VRMLookAtRangeMap(
+                inputMaxValue: l.rangeMapVerticalDown?.inputMaxValue ?? 90,
+                outputScale: l.rangeMapVerticalDown?.outputScale ?? 10
+            ),
+            rangeMapVerticalUp: VRMLookAtRangeMap(
+                inputMaxValue: l.rangeMapVerticalUp?.inputMaxValue ?? 90,
+                outputScale: l.rangeMapVerticalUp?.outputScale ?? 10
+            )
+        )
+    }
+
+    private static func convertVRM1SpringBone(_ sb: VRM1SpringBoneExtension) -> VRMSpringBone {
+        let colliders: [VRMSpringBoneCollider] = sb.colliders.compactMap { c in
+            if let sphere = c.shape.sphere {
+                return VRMSpringBoneCollider(
+                    node: c.node,
+                    shape: .sphere(offset: vec3(sphere.offset, default: .zero), radius: sphere.radius ?? 0)
+                )
+            }
+            if let capsule = c.shape.capsule {
+                return VRMSpringBoneCollider(
+                    node: c.node,
+                    shape: .capsule(
+                        offset: vec3(capsule.offset, default: .zero),
+                        radius: capsule.radius ?? 0,
+                        tail: vec3(capsule.tail, default: .zero)
+                    )
+                )
+            }
+            return nil
+        }
+
+        let groups = sb.colliderGroups.map {
+            VRMSpringBoneColliderGroup(name: $0.name, colliders: $0.colliders)
+        }
+
+        let springs = sb.springs.map { s in
+            VRMSpringBoneSpring(
+                name: s.name,
+                joints: s.joints.map { j in
+                    VRMSpringBoneJoint(
+                        node: j.node,
+                        hitRadius: j.hitRadius ?? 0,
+                        stiffness: j.stiffness ?? 1.0,
+                        gravityPower: j.gravityPower ?? 0,
+                        gravityDir: vec3(j.gravityDir, default: SIMD3<Float>(0, -1, 0)),
+                        dragForce: j.dragForce ?? 0.5
+                    )
+                },
+                colliderGroups: s.colliderGroups,
+                center: s.center
+            )
+        }
+
+        return VRMSpringBone(colliders: colliders, colliderGroups: groups, springs: springs)
+    }
+
+    private static func convertVRM1Material(_ mat: GLTFMaterial) -> VRMMaterial {
+        let pbr = mat.pbrMetallicRoughness
+        let baseColor = vec4(pbr?.baseColorFactor, default: SIMD4<Float>(1, 1, 1, 1))
+        let emissive = vec3(mat.emissiveFactor, default: .zero)
+
+        if let mtoonRaw = mat.extensions?["VRMC_materials_mtoon"],
+           let m = try? mtoonRaw.decode(VRM1MToonExtension.self) {
+            let transform = pbr?.baseColorTexture?.textureTransform
+            return .mtoon(VRMMToonMaterial(
+                name: mat.name,
+                alphaMode: mat.alphaMode,
+                alphaCutoff: mat.alphaCutoff,
+                doubleSided: mat.doubleSided,
+                transparentWithZWrite: m.transparentWithZWrite ?? false,
+                renderQueueOffsetNumber: m.renderQueueOffsetNumber ?? 0,
+                baseColorFactor: baseColor,
+                baseColorTextureIndex: pbr?.baseColorTexture?.index,
+                shadeColorFactor: vec3(m.shadeColorFactor, default: SIMD3<Float>(1, 1, 1)),
+                shadeMultiplyTextureIndex: m.shadeMultiplyTexture?.index,
+                shadingShiftFactor: m.shadingShiftFactor ?? 0,
+                shadingShiftTextureIndex: m.shadingShiftTexture?.index,
+                shadingShiftTextureScale: m.shadingShiftTexture?.scale ?? 1.0,
+                shadingToonyFactor: m.shadingToonyFactor ?? 0.9,
+                giEqualizationFactor: m.giEqualizationFactor ?? 0.9,
+                normalTextureIndex: mat.normalTexture?.index,
+                normalTextureScale: mat.normalTexture?.scale ?? 1.0,
+                emissiveFactor: emissive,
+                emissiveTextureIndex: mat.emissiveTexture?.index,
+                emissiveStrength: mat.emissiveStrength,
+                matcapFactor: vec3(m.matcapFactor, default: SIMD3<Float>(1, 1, 1)),
+                matcapTextureIndex: m.matcapTexture?.index,
+                parametricRimColorFactor: vec3(m.parametricRimColorFactor, default: .zero),
+                rimMultiplyTextureIndex: m.rimMultiplyTexture?.index,
+                rimLightingMixFactor: m.rimLightingMixFactor ?? 1.0,
+                parametricRimFresnelPowerFactor: m.parametricRimFresnelPowerFactor ?? 5.0,
+                parametricRimLiftFactor: m.parametricRimLiftFactor ?? 0.0,
+                outlineWidthMode: VRMMToonOutlineWidthMode(rawValue: m.outlineWidthMode ?? "none") ?? .none,
+                outlineWidthFactor: m.outlineWidthFactor ?? 0.0,
+                outlineWidthMultiplyTextureIndex: m.outlineWidthMultiplyTexture?.index,
+                outlineColorFactor: vec3(m.outlineColorFactor, default: .zero),
+                outlineLightingMixFactor: m.outlineLightingMixFactor ?? 1.0,
+                uvAnimationMaskTextureIndex: m.uvAnimationMaskTexture?.index,
+                uvAnimationScrollXSpeedFactor: m.uvAnimationScrollXSpeedFactor ?? 0.0,
+                uvAnimationScrollYSpeedFactor: m.uvAnimationScrollYSpeedFactor ?? 0.0,
+                uvAnimationRotationSpeedFactor: m.uvAnimationRotationSpeedFactor ?? 0.0,
+                textureScale: vec2(transform?.scale, default: SIMD2<Float>(1, 1)),
+                textureOffset: vec2(transform?.offset, default: .zero)
+            ))
+        }
+
+        let std = VRMStandardMaterial(
+            name: mat.name,
+            alphaMode: mat.alphaMode,
+            alphaCutoff: mat.alphaCutoff,
+            doubleSided: mat.doubleSided,
+            baseColorFactor: baseColor,
+            baseColorTextureIndex: pbr?.baseColorTexture?.index,
+            metallicFactor: pbr?.metallicFactor ?? 1.0,
+            roughnessFactor: pbr?.roughnessFactor ?? 1.0,
+            metallicRoughnessTextureIndex: pbr?.metallicRoughnessTexture?.index,
+            normalTextureIndex: mat.normalTexture?.index,
+            normalTextureScale: mat.normalTexture?.scale ?? 1.0,
+            emissiveFactor: emissive,
+            emissiveTextureIndex: mat.emissiveTexture?.index,
+            emissiveStrength: mat.emissiveStrength,
+            isUnlit: mat.isUnlit
+        )
+        return mat.isUnlit ? .unlit(std) : .pbr(std)
+    }
+
+    private static func extractNodeConstraints(from gltf: GLTFDocument) -> [VRMNodeConstraint] {
+        var result: [VRMNodeConstraint] = []
+        for (nodeIndex, node) in gltf.nodes.enumerated() {
+            guard let extRaw = node.extensions?["VRMC_node_constraint"],
+                  let ext = try? extRaw.decode(VRM1NodeConstraintExtension.self) else {
+                continue
+            }
+            if let roll = ext.constraint.roll, let axis = VRMRollAxis(rawValue: roll.rollAxis) {
+                result.append(VRMNodeConstraint(
+                    destinationNode: nodeIndex,
+                    kind: .roll(source: roll.source, axis: axis, weight: roll.weight ?? 1.0)
+                ))
+            } else if let aim = ext.constraint.aim, let axis = VRMAimAxis(rawValue: aim.aimAxis) {
+                result.append(VRMNodeConstraint(
+                    destinationNode: nodeIndex,
+                    kind: .aim(source: aim.source, axis: axis, weight: aim.weight ?? 1.0)
+                ))
+            } else if let rot = ext.constraint.rotation {
+                result.append(VRMNodeConstraint(
+                    destinationNode: nodeIndex,
+                    kind: .rotation(source: rot.source, weight: rot.weight ?? 1.0)
+                ))
+            }
+        }
+        return result
+    }
+
+    // MARK: - VRM 0.x -> VRM 1.0 Migration Engine
+
+    private static func buildFromVRM0(
+        vrm0: VRM0Extension,
+        gltf: GLTFDocument,
+        binaryChunk: Data?
+    ) -> VRMDocument {
+        // 1. Meta migration
+        let m0 = vrm0.meta
+        let thumbnailImageIndex: Int? = m0?.texture.flatMap { texIdx in
+            texIdx >= 0 && texIdx < gltf.textures.count ? gltf.textures[texIdx].source : nil
+        }
+        let meta = VRMMeta(
+            name: m0?.title ?? "Untitled VRM",
+            version: m0?.version,
+            authors: m0?.author.map { [$0] } ?? [],
+            contactInformation: m0?.contactInformation,
+            references: m0?.reference.map { [$0] } ?? [],
+            thumbnailImageIndex: thumbnailImageIndex,
+            licenseURL: m0?.otherLicenseUrl ?? m0?.licenseName,
+            avatarPermission: m0?.allowedUserName,
+            allowExcessivelyViolentUsage: m0?.violentUssageName == "Allow",
+            allowExcessivelySexualUsage: m0?.sexualUssageName == "Allow",
+            commercialUsage: m0?.commercialUssageName,
+            allowRedistribution: m0?.licenseName != "Redistribution_Prohibited"
+        )
+
+        // 2. Humanoid migration
+        var boneMap: [VRMHumanoidBone: Int] = [:]
+        for hb in vrm0.humanoid?.humanBones ?? [] {
+            if let bone = VRMHumanoidBone(vrmName: hb.bone) {
+                boneMap[bone] = hb.node
+            }
+        }
+        let humanoid = VRMHumanoid(humanBones: boneMap)
+
+        // Build meshIndex -> [nodeIndex] lookup for VRM 0.x mesh-indexed binds/annotations
+        var meshToNodes: [Int: [Int]] = [:]
+        for (nodeIdx, node) in gltf.nodes.enumerated() {
+            if let meshIdx = node.mesh {
+                meshToNodes[meshIdx, default: []].append(nodeIdx)
+            }
+        }
+
+        // Build materialName -> materialIndex lookup
+        var materialNameToIndex: [String: Int] = [:]
+        for (idx, mat) in gltf.materials.enumerated() {
+            if let name = mat.name {
+                materialNameToIndex[name] = idx
+            }
+        }
+
+        // 3. Expressions (BlendShapeMaster -> VRM 1.0 Expressions)
+        var expressions: [VRMExpressionKey: VRMExpression] = [:]
+        for group in vrm0.blendShapeMaster?.blendShapeGroups ?? [] {
+            let key = mapVRM0PresetKey(presetName: group.presetName, fallbackName: group.name)
+            var morphBinds: [VRMMorphTargetBind] = []
+            for bind in group.binds {
+                let normalizedWeight = bind.weight / 100.0
+                for nodeIdx in meshToNodes[bind.mesh] ?? [] {
+                    morphBinds.append(VRMMorphTargetBind(node: nodeIdx, index: bind.index, weight: normalizedWeight))
+                }
+            }
+
+            var colorBinds: [VRMMaterialColorBind] = []
+            var uvBinds: [VRMTextureTransformBind] = []
+            for mv in group.materialValues {
+                guard let matIdx = materialNameToIndex[mv.materialName] else { continue }
+                if mv.propertyName == "_MainTex_ST" && mv.targetValue.count >= 4 {
+                    uvBinds.append(VRMTextureTransformBind(
+                        material: matIdx,
+                        scale: SIMD2<Float>(mv.targetValue[0], mv.targetValue[1]),
+                        offset: SIMD2<Float>(mv.targetValue[2], mv.targetValue[3])
+                    ))
+                } else if let colorType = mapVRM0MaterialPropertyColorType(mv.propertyName) {
+                    colorBinds.append(VRMMaterialColorBind(
+                        material: matIdx,
+                        type: colorType,
+                        targetValue: vec4(mv.targetValue, default: SIMD4<Float>(1, 1, 1, 1))
+                    ))
+                }
+            }
+
+            expressions[key] = VRMExpression(
+                morphTargetBinds: morphBinds,
+                materialColorBinds: colorBinds,
+                textureTransformBinds: uvBinds,
+                isBinary: group.isBinary ?? false
+            )
+        }
+
+        // 4. FirstPerson & LookAt migration (applying VRM 0 -> 1 coordinate conversion on offset)
+        let fp0 = vrm0.firstPerson
+        let offset0 = fp0?.firstPersonBoneOffset?.simd ?? SIMD3<Float>(0, 0.06, 0)
+        let lookAtOffset1 = VRMCoordinateConverter.convertVRM0PositionToVRM1(offset0)
+        let lookAtType: VRMLookAtType = (fp0?.lookAtTypeName?.lowercased() == "blendshape") ? .expression : .bone
+        let lookAt = VRMLookAt(
+            offsetFromHeadBone: lookAtOffset1,
+            type: lookAtType,
+            rangeMapHorizontalInner: VRMLookAtRangeMap(
+                inputMaxValue: fp0?.lookAtHorizontalInner?.xRange ?? 90,
+                outputScale: fp0?.lookAtHorizontalInner?.yRange ?? 10
+            ),
+            rangeMapHorizontalOuter: VRMLookAtRangeMap(
+                inputMaxValue: fp0?.lookAtHorizontalOuter?.xRange ?? 90,
+                outputScale: fp0?.lookAtHorizontalOuter?.yRange ?? 10
+            ),
+            rangeMapVerticalDown: VRMLookAtRangeMap(
+                inputMaxValue: fp0?.lookAtVerticalDown?.xRange ?? 90,
+                outputScale: fp0?.lookAtVerticalDown?.yRange ?? 10
+            ),
+            rangeMapVerticalUp: VRMLookAtRangeMap(
+                inputMaxValue: fp0?.lookAtVerticalUp?.xRange ?? 90,
+                outputScale: fp0?.lookAtVerticalUp?.yRange ?? 10
+            )
+        )
+
+        var fpAnnotations: [VRMFirstPersonAnnotation] = []
+        for ann in fp0?.meshAnnotations ?? [] {
+            let fpType = mapVRM0FirstPersonFlag(ann.firstPersonFlag)
+            for nodeIdx in meshToNodes[ann.mesh] ?? [] {
+                fpAnnotations.append(VRMFirstPersonAnnotation(node: nodeIdx, type: fpType))
+            }
+        }
+        let firstPerson = VRMFirstPerson(meshAnnotations: fpAnnotations)
+
+        // 5. SpringBone migration (secondaryAnimation -> VRMC_springBone)
+        let springBone = migrateVRM0SpringBone(vrm0.secondaryAnimation, gltf: gltf)
+
+        // 6. Material migration (VRM0 materialProperties -> VRMMToonMaterial)
+        let materials = migrateVRM0Materials(vrm0.materialProperties, gltf: gltf)
+
+        return VRMDocument(
+            version: .vrm0(specVersion: vrm0.specVersion ?? "0.0"),
+            gltf: gltf,
+            binaryChunk: binaryChunk,
+            requiresVRM0CoordinateConversion: true,
+            meta: meta,
+            humanoid: humanoid,
+            expressions: expressions,
+            lookAt: lookAt,
+            firstPerson: firstPerson,
+            springBone: springBone,
+            materials: materials,
+            nodeConstraints: []
+        )
+    }
+
+    private static func mapVRM0PresetKey(presetName: String?, fallbackName: String?) -> VRMExpressionKey {
+        switch (presetName ?? "").lowercased() {
+        case "joy": return .preset(.happy)
+        case "angry": return .preset(.angry)
+        case "sorrow": return .preset(.sad)
+        case "fun": return .preset(.relaxed)
+        case "a": return .preset(.aa)
+        case "i": return .preset(.ih)
+        case "u": return .preset(.ou)
+        case "e": return .preset(.ee)
+        case "o": return .preset(.oh)
+        case "blink": return .preset(.blink)
+        case "blink_l": return .preset(.blinkLeft)
+        case "blink_r": return .preset(.blinkRight)
+        case "lookup": return .preset(.lookUp)
+        case "lookdown": return .preset(.lookDown)
+        case "lookleft": return .preset(.lookLeft)
+        case "lookright": return .preset(.lookRight)
+        case "neutral": return .preset(.neutral)
+        default:
+            return .custom(fallbackName ?? presetName ?? "unknown")
+        }
+    }
+
+    private static func mapVRM0MaterialPropertyColorType(_ propertyName: String) -> VRMMaterialColorType? {
+        switch propertyName {
+        case "_Color": return .color
+        case "_ShadeColor": return .shadeColor
+        case "_EmissionColor": return .emissionColor
+        case "_RimColor": return .rimColor
+        case "_OutlineColor": return .outlineColor
+        default: return nil
+        }
+    }
+
+    private static func mapVRM0FirstPersonFlag(_ flag: String) -> VRMFirstPersonType {
+        switch flag {
+        case "FirstPersonOnly": return .firstPersonOnly
+        case "ThirdPersonOnly": return .thirdPersonOnly
+        case "Both": return .both
+        default: return .auto
+        }
+    }
+
+    private static func migrateVRM0SpringBone(
+        _ sec: VRM0SecondaryAnimation?,
+        gltf: GLTFDocument
+    ) -> VRMSpringBone {
+        guard let sec else { return .empty }
+        var colliders: [VRMSpringBoneCollider] = []
+        var colliderGroups: [VRMSpringBoneColliderGroup] = []
+
+        for cg in sec.colliderGroups {
+            var indices: [Int] = []
+            for c in cg.colliders {
+                let offset0 = c.offset?.simd ?? .zero
+                let offset1 = VRMCoordinateConverter.convertVRM0PositionToVRM1(offset0)
+                let idx = colliders.count
+                colliders.append(VRMSpringBoneCollider(
+                    node: cg.node,
+                    shape: .sphere(offset: offset1, radius: c.radius ?? 0)
+                ))
+                indices.append(idx)
+            }
+            colliderGroups.append(VRMSpringBoneColliderGroup(colliders: indices))
+        }
+
+        var springs: [VRMSpringBoneSpring] = []
+        for bg in sec.boneGroups {
+            let gravityDir1 = VRMCoordinateConverter.convertVRM0VectorToVRM1(
+                bg.gravityDir?.simd ?? SIMD3<Float>(0, -1, 0)
+            )
+            let centerNode: Int? = (bg.center ?? -1) >= 0 ? bg.center : nil
+            for rootBone in bg.bones {
+                let chainNodes = expandBoneChain(rootNode: rootBone, nodes: gltf.nodes)
+                let joints = chainNodes.map { nodeIdx in
+                    VRMSpringBoneJoint(
+                        node: nodeIdx,
+                        hitRadius: bg.hitRadius ?? 0.02,
+                        stiffness: bg.stiffiness ?? 1.0,
+                        gravityPower: bg.gravityPower ?? 0.0,
+                        gravityDir: gravityDir1,
+                        dragForce: bg.dragForce ?? 0.4
+                    )
+                }
+                if !joints.isEmpty {
+                    springs.append(VRMSpringBoneSpring(
+                        name: bg.comment,
+                        joints: joints,
+                        colliderGroups: bg.colliderGroups,
+                        center: centerNode
+                    ))
+                }
+            }
+        }
+
+        return VRMSpringBone(colliders: colliders, colliderGroups: colliderGroups, springs: springs)
+    }
+
+    /// VRM 0.x specifies only root bones; UniVRM traverses the first child recursively down the chain.
+    private static func expandBoneChain(rootNode: Int, nodes: [GLTFNode]) -> [Int] {
+        var chain: [Int] = []
+        var current = rootNode
+        var visited = Set<Int>()
+        while current >= 0, current < nodes.count, !visited.contains(current) {
+            visited.insert(current)
+            chain.append(current)
+            if let next = nodes[current].children.first {
+                current = next
+            } else {
+                break
+            }
+        }
+        return chain
+    }
+
+    private static func migrateVRM0Materials(
+        _ props: [VRM0MaterialProperty],
+        gltf: GLTFDocument
+    ) -> [VRMMaterial] {
+        gltf.materials.enumerated().map { idx, gltfMat in
+            guard idx < props.count else {
+                return convertVRM1Material(gltfMat)
+            }
+            let p = props[idx]
+            guard p.shader == "VRM/MToon" else {
+                return convertVRM1Material(gltfMat)
+            }
+
+            let toony0 = p.floatProperties["_ShadeToony"] ?? 0.9
+            let shift0 = p.floatProperties["_ShadeShift"] ?? 0.0
+            // UniVRM 0.x -> 1.0 MToon parameter migration
+            let shadingShift1 = min(max(shift0, -1.0), 1.0)
+            let shadingToony1 = min(max(toony0, 0.0), 1.0)
+
+            let outlineModeRaw = Int(p.floatProperties["_OutlineWidthMode"] ?? 0)
+            let outlineMode: VRMMToonOutlineWidthMode
+            let outlineWidthFactor: Float
+            switch outlineModeRaw {
+            case 1:
+                outlineMode = .worldCoordinates
+                outlineWidthFactor = (p.floatProperties["_OutlineWidth"] ?? 0.5) * 0.01
+            case 2:
+                outlineMode = .screenCoordinates
+                outlineWidthFactor = (p.floatProperties["_OutlineWidth"] ?? 0.5) * 0.01
+            default:
+                outlineMode = .none
+                outlineWidthFactor = 0.0
+            }
+
+            let renderType = p.tagMap["RenderType"] ?? "Opaque"
+            let alphaMode: GLTFAlphaMode
+            let transparentWithZWrite: Bool
+            switch renderType {
+            case "TransparentCutout":
+                alphaMode = .mask
+                transparentWithZWrite = false
+            case "Transparent":
+                alphaMode = .blend
+                transparentWithZWrite = (p.floatProperties["_ZWrite"] ?? 0) > 0.5
+            default:
+                alphaMode = gltfMat.alphaMode
+                transparentWithZWrite = false
+            }
+
+            let cullMode = Int(p.floatProperties["_CullMode"] ?? 2)
+            let doubleSided = (cullMode == 0) || gltfMat.doubleSided
+
+            let baseColor = vec4(p.vectorProperties["_Color"], default: vec4(gltfMat.pbrMetallicRoughness?.baseColorFactor, default: SIMD4<Float>(1, 1, 1, 1)))
+            let shadeColor = vec3(p.vectorProperties["_ShadeColor"], default: SIMD3<Float>(0.97, 0.81, 0.86))
+            let rimColor = vec3(p.vectorProperties["_RimColor"], default: .zero)
+            let outlineColor = vec3(p.vectorProperties["_OutlineColor"], default: .zero)
+            let emissiveColor = vec3(p.vectorProperties["_EmissionColor"], default: vec3(gltfMat.emissiveFactor, default: .zero))
+
+            let mainTexST = p.vectorProperties["_MainTex"]
+            let uvScale = (mainTexST != nil && mainTexST!.count >= 4) ? SIMD2<Float>(mainTexST![0], mainTexST![1]) : SIMD2<Float>(1, 1)
+            let uvOffset = (mainTexST != nil && mainTexST!.count >= 4) ? SIMD2<Float>(mainTexST![2], mainTexST![3]) : .zero
+
+            return .mtoon(VRMMToonMaterial(
+                name: p.name ?? gltfMat.name,
+                alphaMode: alphaMode,
+                alphaCutoff: p.floatProperties["_Cutoff"] ?? gltfMat.alphaCutoff,
+                doubleSided: doubleSided,
+                transparentWithZWrite: transparentWithZWrite,
+                renderQueueOffsetNumber: (p.renderQueue ?? 2000) - (alphaMode == .blend ? 3000 : 2000),
+                baseColorFactor: baseColor,
+                baseColorTextureIndex: p.textureProperties["_MainTex"] ?? gltfMat.pbrMetallicRoughness?.baseColorTexture?.index,
+                shadeColorFactor: shadeColor,
+                shadeMultiplyTextureIndex: p.textureProperties["_ShadeTexture"],
+                shadingShiftFactor: shadingShift1,
+                shadingToonyFactor: shadingToony1,
+                giEqualizationFactor: 1.0 - (p.floatProperties["_IndirectLightIntensity"] ?? 0.1),
+                normalTextureIndex: p.textureProperties["_BumpMap"] ?? gltfMat.normalTexture?.index,
+                normalTextureScale: p.floatProperties["_BumpScale"] ?? 1.0,
+                emissiveFactor: emissiveColor,
+                emissiveTextureIndex: p.textureProperties["_EmissionMap"] ?? gltfMat.emissiveTexture?.index,
+                emissiveStrength: 1.0,
+                matcapFactor: SIMD3<Float>(1, 1, 1),
+                matcapTextureIndex: p.textureProperties["_SphereAdd"],
+                parametricRimColorFactor: rimColor,
+                rimMultiplyTextureIndex: p.textureProperties["_RimTexture"],
+                rimLightingMixFactor: p.floatProperties["_RimLightingMix"] ?? 0.0,
+                parametricRimFresnelPowerFactor: p.floatProperties["_RimFresnelPower"] ?? 1.0,
+                parametricRimLiftFactor: p.floatProperties["_RimLift"] ?? 0.0,
+                outlineWidthMode: outlineMode,
+                outlineWidthFactor: outlineWidthFactor,
+                outlineWidthMultiplyTextureIndex: p.textureProperties["_OutlineWidthTexture"],
+                outlineColorFactor: outlineColor,
+                outlineLightingMixFactor: p.floatProperties["_OutlineLightingMix"] ?? 1.0,
+                uvAnimationMaskTextureIndex: p.textureProperties["_UvAnimMaskTexture"],
+                uvAnimationScrollXSpeedFactor: p.floatProperties["_UvAnimScrollX"] ?? 0.0,
+                uvAnimationScrollYSpeedFactor: p.floatProperties["_UvAnimScrollY"] ?? 0.0,
+                uvAnimationRotationSpeedFactor: p.floatProperties["_UvAnimRotation"] ?? 0.0,
+                textureScale: uvScale,
+                textureOffset: uvOffset
+            ))
+        }
+    }
+
+    // MARK: - Vector Helpers
+
+    private static func vec2(_ arr: [Float]?, default def: SIMD2<Float>) -> SIMD2<Float> {
+        guard let arr, arr.count >= 2 else { return def }
+        return SIMD2<Float>(arr[0], arr[1])
+    }
+
+    private static func vec3(_ arr: [Float]?, default def: SIMD3<Float>) -> SIMD3<Float> {
+        guard let arr, arr.count >= 3 else { return def }
+        return SIMD3<Float>(arr[0], arr[1], arr[2])
+    }
+
+    private static func vec4(_ arr: [Float]?, default def: SIMD4<Float>) -> SIMD4<Float> {
+        guard let arr, arr.count >= 4 else { return def }
+        return SIMD4<Float>(arr[0], arr[1], arr[2], arr[3])
+    }
+}

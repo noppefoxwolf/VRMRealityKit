@@ -1,0 +1,273 @@
+import Foundation
+import Testing
+@testable import VRMCore
+@testable import VRMGLTF
+
+@Suite("VRMDocument & VRM 0.x -> 1.0 Migration Tests")
+struct VRMMigrationTests {
+    private func makeGLB(json: String) -> Data {
+        var jsonData = Data(json.utf8)
+        while jsonData.count % 4 != 0 { jsonData.append(0x20) }
+        var out = Data()
+        func le(_ v: UInt32) {
+            var x = v.littleEndian
+            Swift.withUnsafeBytes(of: &x) { out.append(contentsOf: $0) }
+        }
+        le(0x46546C67)
+        le(2)
+        le(UInt32(12 + 8 + jsonData.count))
+        le(UInt32(jsonData.count))
+        le(0x4E4F534A)
+        out.append(jsonData)
+        return out
+    }
+
+    @Test func migratesVRM0DocumentToUnifiedVRM1Semantics() throws {
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [
+            { "name": "Hips", "children": [1] },
+            { "name": "Head", "children": [2] },
+            { "name": "HairRoot", "children": [3] },
+            { "name": "HairTip" },
+            { "name": "FaceMeshNode", "mesh": 0 }
+          ],
+          "meshes": [
+            { "name": "FaceMesh", "primitives": [{ "attributes": { "POSITION": 0 }, "material": 0 }] }
+          ],
+          "materials": [
+            { "name": "FaceMat", "pbrMetallicRoughness": { "baseColorFactor": [1, 1, 1, 1] } }
+          ],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "meta": {
+                "title": "FoxAvatar",
+                "version": "1.2",
+                "author": "Noppe",
+                "allowedUserName": "Everyone",
+                "commercialUssageName": "Allow",
+                "violentUssageName": "Disallow",
+                "sexualUssageName": "Disallow"
+              },
+              "humanoid": {
+                "humanBones": [
+                  { "bone": "hips", "node": 0 },
+                  { "bone": "head", "node": 1 }
+                ]
+              },
+              "firstPerson": {
+                "firstPersonBone": 1,
+                "firstPersonBoneOffset": { "x": 0.0, "y": 0.06, "z": 0.05 },
+                "meshAnnotations": [{ "mesh": 0, "firstPersonFlag": "ThirdPersonOnly" }],
+                "lookAtTypeName": "Bone",
+                "lookAtHorizontalInner": { "xRange": 90.0, "yRange": 12.0 }
+              },
+              "blendShapeMaster": {
+                "blendShapeGroups": [
+                  {
+                    "name": "Joy",
+                    "presetName": "joy",
+                    "isBinary": false,
+                    "binds": [{ "mesh": 0, "index": 3, "weight": 80.0 }],
+                    "materialValues": [
+                      { "materialName": "FaceMat", "propertyName": "_Color", "targetValue": [1.0, 0.5, 0.5, 1.0] }
+                    ]
+                  },
+                  {
+                    "name": "A",
+                    "presetName": "a",
+                    "binds": [{ "mesh": 0, "index": 0, "weight": 100.0 }]
+                  },
+                  {
+                    "name": "BlinkL",
+                    "presetName": "blink_l",
+                    "isBinary": true,
+                    "binds": [{ "mesh": 0, "index": 1, "weight": 100.0 }]
+                  }
+                ]
+              },
+              "secondaryAnimation": {
+                "boneGroups": [
+                  {
+                    "comment": "FrontHair",
+                    "stiffiness": 1.2,
+                    "gravityPower": 0.4,
+                    "gravityDir": { "x": 0.1, "y": -1.0, "z": 0.2 },
+                    "dragForce": 0.5,
+                    "hitRadius": 0.02,
+                    "bones": [2],
+                    "colliderGroups": [0]
+                  }
+                ],
+                "colliderGroups": [
+                  {
+                    "node": 1,
+                    "colliders": [
+                      { "offset": { "x": 0.0, "y": 0.05, "z": 0.03 }, "radius": 0.09 }
+                    ]
+                  }
+                ]
+              },
+              "materialProperties": [
+                {
+                  "name": "FaceMat",
+                  "shader": "VRM/MToon",
+                  "renderQueue": 2000,
+                  "floatProperties": {
+                    "_ShadeToony": 0.9,
+                    "_ShadeShift": 0.0,
+                    "_OutlineWidthMode": 1.0,
+                    "_OutlineWidth": 0.5,
+                    "_RimFresnelPower": 3.0,
+                    "_RimLift": 0.1
+                  },
+                  "vectorProperties": {
+                    "_Color": [1.0, 0.9, 0.8, 1.0],
+                    "_ShadeColor": [0.7, 0.6, 0.6, 1.0],
+                    "_RimColor": [0.2, 0.2, 0.3, 1.0],
+                    "_OutlineColor": [0.1, 0.05, 0.05, 1.0]
+                  },
+                  "textureProperties": {
+                    "_MainTex": 0,
+                    "_ShadeTexture": 1,
+                    "_SphereAdd": 2
+                  },
+                  "tagMap": { "RenderType": "Opaque" }
+                }
+              ]
+            }
+          }
+        }
+        """
+
+        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        #expect(doc.version == .vrm0(specVersion: "0.0"))
+        #expect(doc.requiresVRM0CoordinateConversion == true)
+        #expect(doc.meta.name == "FoxAvatar")
+        #expect(doc.meta.authors == ["Noppe"])
+        #expect(doc.humanoid.nodeIndex(for: .hips) == 0)
+        #expect(doc.humanoid.nodeIndex(for: .head) == 1)
+
+        // Expressions: joy -> happy, a -> aa, blink_l -> blinkLeft, weight 80 -> 0.8, mesh 0 -> node 4
+        let happy = try #require(doc.expressions[.preset(.happy)])
+        #expect(happy.morphTargetBinds.count == 1)
+        #expect(happy.morphTargetBinds[0].node == 4)
+        #expect(happy.morphTargetBinds[0].index == 3)
+        #expect(abs(happy.morphTargetBinds[0].weight - 0.8) < 1e-5)
+        #expect(happy.materialColorBinds.count == 1)
+        #expect(happy.materialColorBinds[0].type == .color)
+
+        #expect(doc.expressions[.preset(.aa)] != nil)
+        #expect(doc.expressions[.preset(.blinkLeft)]?.isBinary == true)
+
+        // FirstPerson & LookAt: Z offset inverted for VRM 0 -> 1 coordinate conversion
+        #expect(abs(doc.lookAt.offsetFromHeadBone.z - (-0.05)) < 1e-5)
+        #expect(doc.firstPerson.meshAnnotations.first?.node == 4)
+        #expect(doc.firstPerson.meshAnnotations.first?.type == .thirdPersonOnly)
+
+        // SpringBone: bone 2 expanded to chain [2, 3], gravityDir & collider offset rotated 180 deg around Y
+        #expect(doc.springBone.springs.count == 1)
+        #expect(doc.springBone.springs[0].joints.map(\.node) == [2, 3])
+        #expect(abs(doc.springBone.springs[0].joints[0].gravityDir.x - (-0.1)) < 1e-5)
+        #expect(abs(doc.springBone.springs[0].joints[0].gravityDir.z - (-0.2)) < 1e-5)
+        if case .sphere(let offset, let radius) = doc.springBone.colliders.first?.shape {
+            #expect(abs(offset.z - (-0.03)) < 1e-5)
+            #expect(abs(radius - 0.09) < 1e-5)
+        } else {
+            Issue.record("Expected sphere collider")
+        }
+
+        // MToon material migration
+        if case .mtoon(let mtoon) = doc.materials.first {
+            #expect(mtoon.outlineWidthMode == .worldCoordinates)
+            #expect(abs(mtoon.outlineWidthFactor - 0.005) < 1e-5) // 0.5 * 0.01
+            #expect(mtoon.matcapTextureIndex == 2)
+            #expect(mtoon.shadeMultiplyTextureIndex == 1)
+            #expect(mtoon.baseColorTextureIndex == 0)
+        } else {
+            Issue.record("Expected migrated MToon material")
+        }
+    }
+
+    @Test func loadsVRM1DocumentDirectlyWithoutCoordinateFlip() throws {
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [
+            { "name": "Hips" },
+            { "name": "Head" },
+            {
+              "name": "AimNode",
+              "extensions": {
+                "VRMC_node_constraint": {
+                  "specVersion": "1.0",
+                  "constraint": {
+                    "aim": { "source": 1, "aimAxis": "PositiveZ", "weight": 0.75 }
+                  }
+                }
+              }
+            }
+          ],
+          "materials": [
+            {
+              "name": "MToon1",
+              "pbrMetallicRoughness": { "baseColorFactor": [0.9, 0.8, 0.7, 1.0] },
+              "extensions": {
+                "VRMC_materials_mtoon": {
+                  "specVersion": "1.0",
+                  "shadeColorFactor": [0.5, 0.4, 0.4],
+                  "shadingToonyFactor": 0.95,
+                  "shadingShiftFactor": -0.05
+                }
+              }
+            }
+          ],
+          "extensions": {
+            "VRMC_vrm": {
+              "specVersion": "1.0",
+              "meta": {
+                "name": "ModernAvatar",
+                "authors": ["Alice"],
+                "licenseUrl": "https://vrm.dev/licenses/1.0/"
+              },
+              "humanoid": {
+                "humanBones": {
+                  "hips": { "node": 0 },
+                  "head": { "node": 1 }
+                }
+              }
+            }
+          }
+        }
+        """
+
+        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        #expect(doc.version == .vrm1(specVersion: "1.0"))
+        #expect(doc.requiresVRM0CoordinateConversion == false)
+        #expect(doc.meta.name == "ModernAvatar")
+        #expect(doc.nodeConstraints.count == 1)
+        #expect(doc.nodeConstraints[0].destinationNode == 2)
+        if case .aim(let source, let axis, let weight) = doc.nodeConstraints[0].kind {
+            #expect(source == 1)
+            #expect(axis == .positiveZ)
+            #expect(weight == 0.75)
+        } else {
+            Issue.record("Expected aim constraint")
+        }
+        if case .mtoon(let mtoon) = doc.materials.first {
+            #expect(abs(mtoon.shadingToonyFactor - 0.95) < 1e-5)
+            #expect(abs(mtoon.shadingShiftFactor - (-0.05)) < 1e-5)
+        } else {
+            Issue.record("Expected MToon1 material")
+        }
+    }
+
+    @Test func throwsWhenNeitherVRM0NorVRM1ExtensionPresent() {
+        let json = #"{"asset":{"version":"2.0"}}"#
+        #expect(throws: VRMError.missingVRMExtension) {
+            _ = try VRMLoaderCore.load(data: makeGLB(json: json))
+        }
+    }
+}

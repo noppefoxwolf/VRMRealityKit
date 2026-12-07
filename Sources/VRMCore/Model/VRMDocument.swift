@@ -1,0 +1,658 @@
+import Foundation
+import VRMGLTF
+
+// MARK: - Errors & Version
+
+public enum VRMError: Error, Equatable, Sendable {
+    case missingVRMExtension
+    case invalidGLB(GLBError)
+    case invalidJSON(String)
+    case missingRequiredHumanoidBones([VRMHumanoidBone])
+    case cyclicNodeConstraint([Int])
+}
+
+public enum VRMVersion: Sendable, Equatable, Hashable {
+    case vrm0(specVersion: String)
+    case vrm1(specVersion: String)
+
+    public var isVRM0: Bool {
+        if case .vrm0 = self { return true }
+        return false
+    }
+}
+
+// MARK: - Meta
+
+public struct VRMMeta: Sendable, Equatable {
+    public let name: String
+    public let version: String?
+    public let authors: [String]
+    public let copyrightInformation: String?
+    public let contactInformation: String?
+    public let references: [String]
+    public let thumbnailImageIndex: Int?
+    public let licenseURL: String?
+    public let avatarPermission: String?
+    public let allowExcessivelyViolentUsage: Bool
+    public let allowExcessivelySexualUsage: Bool
+    public let commercialUsage: String?
+    public let allowRedistribution: Bool
+    public let modification: String?
+
+    public init(
+        name: String,
+        version: String? = nil,
+        authors: [String] = [],
+        copyrightInformation: String? = nil,
+        contactInformation: String? = nil,
+        references: [String] = [],
+        thumbnailImageIndex: Int? = nil,
+        licenseURL: String? = nil,
+        avatarPermission: String? = nil,
+        allowExcessivelyViolentUsage: Bool = false,
+        allowExcessivelySexualUsage: Bool = false,
+        commercialUsage: String? = nil,
+        allowRedistribution: Bool = false,
+        modification: String? = nil
+    ) {
+        self.name = name
+        self.version = version
+        self.authors = authors
+        self.copyrightInformation = copyrightInformation
+        self.contactInformation = contactInformation
+        self.references = references
+        self.thumbnailImageIndex = thumbnailImageIndex
+        self.licenseURL = licenseURL
+        self.avatarPermission = avatarPermission
+        self.allowExcessivelyViolentUsage = allowExcessivelyViolentUsage
+        self.allowExcessivelySexualUsage = allowExcessivelySexualUsage
+        self.commercialUsage = commercialUsage
+        self.allowRedistribution = allowRedistribution
+        self.modification = modification
+    }
+}
+
+// MARK: - Humanoid
+
+public struct VRMHumanoid: Sendable, Equatable {
+    public let humanBones: [VRMHumanoidBone: Int]
+
+    public init(humanBones: [VRMHumanoidBone: Int]) {
+        self.humanBones = humanBones
+    }
+
+    public func nodeIndex(for bone: VRMHumanoidBone) -> Int? {
+        humanBones[bone]
+    }
+
+    public func missingRequiredBones() -> [VRMHumanoidBone] {
+        VRMHumanoidBone.requiredBones.filter { humanBones[$0] == nil }.sorted { $0.rawValue < $1.rawValue }
+    }
+}
+
+// MARK: - Expressions
+
+public enum VRMExpressionPreset: String, CaseIterable, Sendable, Equatable, Hashable, Codable {
+    // Emotions
+    case happy, angry, sad, relaxed, surprised
+    // Lip sync
+    case aa, ih, ou, ee, oh
+    // Blink
+    case blink, blinkLeft, blinkRight
+    // LookAt
+    case lookUp, lookDown, lookLeft, lookRight
+    // Neutral
+    case neutral
+
+    public var isBlink: Bool {
+        self == .blink || self == .blinkLeft || self == .blinkRight
+    }
+
+    public var isLookAt: Bool {
+        self == .lookUp || self == .lookDown || self == .lookLeft || self == .lookRight
+    }
+
+    public var isMouth: Bool {
+        self == .aa || self == .ih || self == .ou || self == .ee || self == .oh
+    }
+}
+
+public enum VRMExpressionKey: Sendable, Equatable, Hashable {
+    case preset(VRMExpressionPreset)
+    case custom(String)
+
+    public var name: String {
+        switch self {
+        case .preset(let p): return p.rawValue
+        case .custom(let s): return s
+        }
+    }
+}
+
+public enum VRMExpressionOverrideType: String, Sendable, Equatable, Codable {
+    case none
+    case block
+    case blend
+}
+
+public struct VRMMorphTargetBind: Sendable, Equatable {
+    public let node: Int
+    public let index: Int
+    public let weight: Float
+
+    public init(node: Int, index: Int, weight: Float) {
+        self.node = node
+        self.index = index
+        self.weight = weight
+    }
+}
+
+public enum VRMMaterialColorType: String, Sendable, Equatable, Codable {
+    case color
+    case emissionColor
+    case shadeColor
+    case matcapColor
+    case rimColor
+    case outlineColor
+}
+
+public struct VRMMaterialColorBind: Sendable, Equatable {
+    public let material: Int
+    public let type: VRMMaterialColorType
+    public let targetValue: SIMD4<Float>
+
+    public init(material: Int, type: VRMMaterialColorType, targetValue: SIMD4<Float>) {
+        self.material = material
+        self.type = type
+        self.targetValue = targetValue
+    }
+}
+
+public struct VRMTextureTransformBind: Sendable, Equatable {
+    public let material: Int
+    public let scale: SIMD2<Float>
+    public let offset: SIMD2<Float>
+
+    public init(material: Int, scale: SIMD2<Float>, offset: SIMD2<Float>) {
+        self.material = material
+        self.scale = scale
+        self.offset = offset
+    }
+}
+
+public struct VRMExpression: Sendable, Equatable {
+    public let morphTargetBinds: [VRMMorphTargetBind]
+    public let materialColorBinds: [VRMMaterialColorBind]
+    public let textureTransformBinds: [VRMTextureTransformBind]
+    public let isBinary: Bool
+    public let overrideBlink: VRMExpressionOverrideType
+    public let overrideLookAt: VRMExpressionOverrideType
+    public let overrideMouth: VRMExpressionOverrideType
+
+    public init(
+        morphTargetBinds: [VRMMorphTargetBind] = [],
+        materialColorBinds: [VRMMaterialColorBind] = [],
+        textureTransformBinds: [VRMTextureTransformBind] = [],
+        isBinary: Bool = false,
+        overrideBlink: VRMExpressionOverrideType = .none,
+        overrideLookAt: VRMExpressionOverrideType = .none,
+        overrideMouth: VRMExpressionOverrideType = .none
+    ) {
+        self.morphTargetBinds = morphTargetBinds
+        self.materialColorBinds = materialColorBinds
+        self.textureTransformBinds = textureTransformBinds
+        self.isBinary = isBinary
+        self.overrideBlink = overrideBlink
+        self.overrideLookAt = overrideLookAt
+        self.overrideMouth = overrideMouth
+    }
+}
+
+// MARK: - LookAt & FirstPerson
+
+public enum VRMLookAtType: String, Sendable, Equatable, Codable {
+    case bone
+    case expression
+}
+
+public struct VRMLookAtRangeMap: Sendable, Equatable {
+    public let inputMaxValue: Float
+    public let outputScale: Float
+
+    public init(inputMaxValue: Float = 90.0, outputScale: Float = 10.0) {
+        self.inputMaxValue = inputMaxValue
+        self.outputScale = outputScale
+    }
+
+    /// Maps an input angle (in degrees, `>= 0`) into the output range (degrees for bone, weight for expression).
+    public func evaluate(degrees: Float) -> Float {
+        let clamped = min(max(degrees, 0), max(inputMaxValue, 1e-4))
+        return (clamped / max(inputMaxValue, 1e-4)) * outputScale
+    }
+}
+
+public struct VRMLookAt: Sendable, Equatable {
+    public let offsetFromHeadBone: SIMD3<Float>
+    public let type: VRMLookAtType
+    public let rangeMapHorizontalInner: VRMLookAtRangeMap
+    public let rangeMapHorizontalOuter: VRMLookAtRangeMap
+    public let rangeMapVerticalDown: VRMLookAtRangeMap
+    public let rangeMapVerticalUp: VRMLookAtRangeMap
+
+    public static let `default` = VRMLookAt()
+
+    public init(
+        offsetFromHeadBone: SIMD3<Float> = SIMD3<Float>(0, 0.06, 0),
+        type: VRMLookAtType = .bone,
+        rangeMapHorizontalInner: VRMLookAtRangeMap = VRMLookAtRangeMap(inputMaxValue: 90, outputScale: 10),
+        rangeMapHorizontalOuter: VRMLookAtRangeMap = VRMLookAtRangeMap(inputMaxValue: 90, outputScale: 10),
+        rangeMapVerticalDown: VRMLookAtRangeMap = VRMLookAtRangeMap(inputMaxValue: 90, outputScale: 10),
+        rangeMapVerticalUp: VRMLookAtRangeMap = VRMLookAtRangeMap(inputMaxValue: 90, outputScale: 10)
+    ) {
+        self.offsetFromHeadBone = offsetFromHeadBone
+        self.type = type
+        self.rangeMapHorizontalInner = rangeMapHorizontalInner
+        self.rangeMapHorizontalOuter = rangeMapHorizontalOuter
+        self.rangeMapVerticalDown = rangeMapVerticalDown
+        self.rangeMapVerticalUp = rangeMapVerticalUp
+    }
+}
+
+public enum VRMFirstPersonType: String, Sendable, Equatable, Codable {
+    case auto
+    case both
+    case thirdPersonOnly
+    case firstPersonOnly
+}
+
+public struct VRMFirstPersonAnnotation: Sendable, Equatable {
+    public let node: Int
+    public let type: VRMFirstPersonType
+
+    public init(node: Int, type: VRMFirstPersonType) {
+        self.node = node
+        self.type = type
+    }
+}
+
+public struct VRMFirstPerson: Sendable, Equatable {
+    public let meshAnnotations: [VRMFirstPersonAnnotation]
+
+    public static let empty = VRMFirstPerson(meshAnnotations: [])
+
+    public init(meshAnnotations: [VRMFirstPersonAnnotation]) {
+        self.meshAnnotations = meshAnnotations
+    }
+}
+
+// MARK: - SpringBone
+
+public enum VRMSpringBoneColliderShape: Sendable, Equatable {
+    case sphere(offset: SIMD3<Float>, radius: Float)
+    case capsule(offset: SIMD3<Float>, radius: Float, tail: SIMD3<Float>)
+}
+
+public struct VRMSpringBoneCollider: Sendable, Equatable {
+    public let node: Int
+    public let shape: VRMSpringBoneColliderShape
+
+    public init(node: Int, shape: VRMSpringBoneColliderShape) {
+        self.node = node
+        self.shape = shape
+    }
+}
+
+public struct VRMSpringBoneColliderGroup: Sendable, Equatable {
+    public let name: String?
+    public let colliders: [Int]
+
+    public init(name: String? = nil, colliders: [Int]) {
+        self.name = name
+        self.colliders = colliders
+    }
+}
+
+public struct VRMSpringBoneJoint: Sendable, Equatable {
+    public let node: Int
+    public let hitRadius: Float
+    public let stiffness: Float
+    public let gravityPower: Float
+    public let gravityDir: SIMD3<Float>
+    public let dragForce: Float
+
+    public init(
+        node: Int,
+        hitRadius: Float = 0.0,
+        stiffness: Float = 1.0,
+        gravityPower: Float = 0.0,
+        gravityDir: SIMD3<Float> = SIMD3<Float>(0, -1, 0),
+        dragForce: Float = 0.5
+    ) {
+        self.node = node
+        self.hitRadius = hitRadius
+        self.stiffness = stiffness
+        self.gravityPower = gravityPower
+        self.gravityDir = gravityDir
+        self.dragForce = dragForce
+    }
+}
+
+public struct VRMSpringBoneSpring: Sendable, Equatable {
+    public let name: String?
+    public let joints: [VRMSpringBoneJoint]
+    public let colliderGroups: [Int]
+    public let center: Int?
+
+    public init(
+        name: String? = nil,
+        joints: [VRMSpringBoneJoint],
+        colliderGroups: [Int] = [],
+        center: Int? = nil
+    ) {
+        self.name = name
+        self.joints = joints
+        self.colliderGroups = colliderGroups
+        self.center = center
+    }
+}
+
+public struct VRMSpringBone: Sendable, Equatable {
+    public let colliders: [VRMSpringBoneCollider]
+    public let colliderGroups: [VRMSpringBoneColliderGroup]
+    public let springs: [VRMSpringBoneSpring]
+
+    public static let empty = VRMSpringBone(colliders: [], colliderGroups: [], springs: [])
+
+    public init(
+        colliders: [VRMSpringBoneCollider],
+        colliderGroups: [VRMSpringBoneColliderGroup],
+        springs: [VRMSpringBoneSpring]
+    ) {
+        self.colliders = colliders
+        self.colliderGroups = colliderGroups
+        self.springs = springs
+    }
+}
+
+// MARK: - Materials (MToon 1.0 & Standard/Unlit)
+
+public enum VRMMToonOutlineWidthMode: String, Sendable, Equatable, Codable {
+    case none
+    case worldCoordinates
+    case screenCoordinates
+}
+
+public struct VRMMToonMaterial: Sendable, Equatable {
+    public let name: String?
+    public let alphaMode: GLTFAlphaMode
+    public let alphaCutoff: Float
+    public let doubleSided: Bool
+    public let transparentWithZWrite: Bool
+    public let renderQueueOffsetNumber: Int
+
+    // Lit & Shade
+    public let baseColorFactor: SIMD4<Float>
+    public let baseColorTextureIndex: Int?
+    public let shadeColorFactor: SIMD3<Float>
+    public let shadeMultiplyTextureIndex: Int?
+    public let shadingShiftFactor: Float
+    public let shadingShiftTextureIndex: Int?
+    public let shadingShiftTextureScale: Float
+    public let shadingToonyFactor: Float
+    public let giEqualizationFactor: Float
+
+    // Normal & Emissive
+    public let normalTextureIndex: Int?
+    public let normalTextureScale: Float
+    public let emissiveFactor: SIMD3<Float>
+    public let emissiveTextureIndex: Int?
+    public let emissiveStrength: Float
+
+    // MatCap & Rim
+    public let matcapFactor: SIMD3<Float>
+    public let matcapTextureIndex: Int?
+    public let parametricRimColorFactor: SIMD3<Float>
+    public let rimMultiplyTextureIndex: Int?
+    public let rimLightingMixFactor: Float
+    public let parametricRimFresnelPowerFactor: Float
+    public let parametricRimLiftFactor: Float
+
+    // Outline
+    public let outlineWidthMode: VRMMToonOutlineWidthMode
+    public let outlineWidthFactor: Float
+    public let outlineWidthMultiplyTextureIndex: Int?
+    public let outlineColorFactor: SIMD3<Float>
+    public let outlineLightingMixFactor: Float
+
+    // UV Animation
+    public let uvAnimationMaskTextureIndex: Int?
+    public let uvAnimationScrollXSpeedFactor: Float
+    public let uvAnimationScrollYSpeedFactor: Float
+    public let uvAnimationRotationSpeedFactor: Float
+
+    // Base UV transform
+    public let textureScale: SIMD2<Float>
+    public let textureOffset: SIMD2<Float>
+
+    public init(
+        name: String? = nil,
+        alphaMode: GLTFAlphaMode = .opaque,
+        alphaCutoff: Float = 0.5,
+        doubleSided: Bool = false,
+        transparentWithZWrite: Bool = false,
+        renderQueueOffsetNumber: Int = 0,
+        baseColorFactor: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1),
+        baseColorTextureIndex: Int? = nil,
+        shadeColorFactor: SIMD3<Float> = SIMD3<Float>(1, 1, 1),
+        shadeMultiplyTextureIndex: Int? = nil,
+        shadingShiftFactor: Float = 0.0,
+        shadingShiftTextureIndex: Int? = nil,
+        shadingShiftTextureScale: Float = 1.0,
+        shadingToonyFactor: Float = 0.9,
+        giEqualizationFactor: Float = 0.9,
+        normalTextureIndex: Int? = nil,
+        normalTextureScale: Float = 1.0,
+        emissiveFactor: SIMD3<Float> = .zero,
+        emissiveTextureIndex: Int? = nil,
+        emissiveStrength: Float = 1.0,
+        matcapFactor: SIMD3<Float> = SIMD3<Float>(1, 1, 1),
+        matcapTextureIndex: Int? = nil,
+        parametricRimColorFactor: SIMD3<Float> = .zero,
+        rimMultiplyTextureIndex: Int? = nil,
+        rimLightingMixFactor: Float = 1.0,
+        parametricRimFresnelPowerFactor: Float = 5.0,
+        parametricRimLiftFactor: Float = 0.0,
+        outlineWidthMode: VRMMToonOutlineWidthMode = .none,
+        outlineWidthFactor: Float = 0.0,
+        outlineWidthMultiplyTextureIndex: Int? = nil,
+        outlineColorFactor: SIMD3<Float> = .zero,
+        outlineLightingMixFactor: Float = 1.0,
+        uvAnimationMaskTextureIndex: Int? = nil,
+        uvAnimationScrollXSpeedFactor: Float = 0.0,
+        uvAnimationScrollYSpeedFactor: Float = 0.0,
+        uvAnimationRotationSpeedFactor: Float = 0.0,
+        textureScale: SIMD2<Float> = SIMD2<Float>(1, 1),
+        textureOffset: SIMD2<Float> = .zero
+    ) {
+        self.name = name
+        self.alphaMode = alphaMode
+        self.alphaCutoff = alphaCutoff
+        self.doubleSided = doubleSided
+        self.transparentWithZWrite = transparentWithZWrite
+        self.renderQueueOffsetNumber = renderQueueOffsetNumber
+        self.baseColorFactor = baseColorFactor
+        self.baseColorTextureIndex = baseColorTextureIndex
+        self.shadeColorFactor = shadeColorFactor
+        self.shadeMultiplyTextureIndex = shadeMultiplyTextureIndex
+        self.shadingShiftFactor = shadingShiftFactor
+        self.shadingShiftTextureIndex = shadingShiftTextureIndex
+        self.shadingShiftTextureScale = shadingShiftTextureScale
+        self.shadingToonyFactor = shadingToonyFactor
+        self.giEqualizationFactor = giEqualizationFactor
+        self.normalTextureIndex = normalTextureIndex
+        self.normalTextureScale = normalTextureScale
+        self.emissiveFactor = emissiveFactor
+        self.emissiveTextureIndex = emissiveTextureIndex
+        self.emissiveStrength = emissiveStrength
+        self.matcapFactor = matcapFactor
+        self.matcapTextureIndex = matcapTextureIndex
+        self.parametricRimColorFactor = parametricRimColorFactor
+        self.rimMultiplyTextureIndex = rimMultiplyTextureIndex
+        self.rimLightingMixFactor = rimLightingMixFactor
+        self.parametricRimFresnelPowerFactor = parametricRimFresnelPowerFactor
+        self.parametricRimLiftFactor = parametricRimLiftFactor
+        self.outlineWidthMode = outlineWidthMode
+        self.outlineWidthFactor = outlineWidthFactor
+        self.outlineWidthMultiplyTextureIndex = outlineWidthMultiplyTextureIndex
+        self.outlineColorFactor = outlineColorFactor
+        self.outlineLightingMixFactor = outlineLightingMixFactor
+        self.uvAnimationMaskTextureIndex = uvAnimationMaskTextureIndex
+        self.uvAnimationScrollXSpeedFactor = uvAnimationScrollXSpeedFactor
+        self.uvAnimationScrollYSpeedFactor = uvAnimationScrollYSpeedFactor
+        self.uvAnimationRotationSpeedFactor = uvAnimationRotationSpeedFactor
+        self.textureScale = textureScale
+        self.textureOffset = textureOffset
+    }
+}
+
+public struct VRMStandardMaterial: Sendable, Equatable {
+    public let name: String?
+    public let alphaMode: GLTFAlphaMode
+    public let alphaCutoff: Float
+    public let doubleSided: Bool
+    public let baseColorFactor: SIMD4<Float>
+    public let baseColorTextureIndex: Int?
+    public let metallicFactor: Float
+    public let roughnessFactor: Float
+    public let metallicRoughnessTextureIndex: Int?
+    public let normalTextureIndex: Int?
+    public let normalTextureScale: Float
+    public let emissiveFactor: SIMD3<Float>
+    public let emissiveTextureIndex: Int?
+    public let emissiveStrength: Float
+    public let isUnlit: Bool
+}
+
+public enum VRMMaterial: Sendable, Equatable {
+    case mtoon(VRMMToonMaterial)
+    case pbr(VRMStandardMaterial)
+    case unlit(VRMStandardMaterial)
+
+    public var name: String? {
+        switch self {
+        case .mtoon(let m): return m.name
+        case .pbr(let m), .unlit(let m): return m.name
+        }
+    }
+}
+
+// MARK: - Node Constraints (VRMC_node_constraint)
+
+public enum VRMRollAxis: String, Sendable, Equatable, Codable {
+    case x = "X"
+    case y = "Y"
+    case z = "Z"
+
+    public var vector: SIMD3<Float> {
+        switch self {
+        case .x: return SIMD3<Float>(1, 0, 0)
+        case .y: return SIMD3<Float>(0, 1, 0)
+        case .z: return SIMD3<Float>(0, 0, 1)
+        }
+    }
+}
+
+public enum VRMAimAxis: String, Sendable, Equatable, Codable {
+    case positiveX = "PositiveX"
+    case negativeX = "NegativeX"
+    case positiveY = "PositiveY"
+    case negativeY = "NegativeY"
+    case positiveZ = "PositiveZ"
+    case negativeZ = "NegativeZ"
+
+    public var vector: SIMD3<Float> {
+        switch self {
+        case .positiveX: return SIMD3<Float>(1, 0, 0)
+        case .negativeX: return SIMD3<Float>(-1, 0, 0)
+        case .positiveY: return SIMD3<Float>(0, 1, 0)
+        case .negativeY: return SIMD3<Float>(0, -1, 0)
+        case .positiveZ: return SIMD3<Float>(0, 0, 1)
+        case .negativeZ: return SIMD3<Float>(0, 0, -1)
+        }
+    }
+}
+
+public enum VRMNodeConstraintKind: Sendable, Equatable {
+    case roll(source: Int, axis: VRMRollAxis, weight: Float)
+    case aim(source: Int, axis: VRMAimAxis, weight: Float)
+    case rotation(source: Int, weight: Float)
+
+    public var sourceNode: Int {
+        switch self {
+        case .roll(let s, _, _), .aim(let s, _, _), .rotation(let s, _):
+            return s
+        }
+    }
+}
+
+public struct VRMNodeConstraint: Sendable, Equatable {
+    public let destinationNode: Int
+    public let kind: VRMNodeConstraintKind
+
+    public init(destinationNode: Int, kind: VRMNodeConstraintKind) {
+        self.destinationNode = destinationNode
+        self.kind = kind
+    }
+}
+
+// MARK: - Unified VRMDocument
+
+/// Unified, version-normalized representation of a loaded VRM 0.x or VRM 1.0 asset.
+/// All VRM 0.x assets are migrated to VRM 1.0 semantics on load.
+public struct VRMDocument: Sendable {
+    public let version: VRMVersion
+    public let gltf: GLTFDocument
+    public let binaryChunk: Data?
+    /// `true` when loaded from VRM 0.x so geometry/node builders apply the 180-degree Y rotation.
+    public let requiresVRM0CoordinateConversion: Bool
+    public let meta: VRMMeta
+    public let humanoid: VRMHumanoid
+    public let expressions: [VRMExpressionKey: VRMExpression]
+    public let lookAt: VRMLookAt
+    public let firstPerson: VRMFirstPerson
+    public let springBone: VRMSpringBone
+    public let materials: [VRMMaterial]
+    public let nodeConstraints: [VRMNodeConstraint]
+
+    public var bufferReader: GLTFBufferReader {
+        GLTFBufferReader(document: gltf, binaryChunk: binaryChunk)
+    }
+
+    public init(
+        version: VRMVersion,
+        gltf: GLTFDocument,
+        binaryChunk: Data?,
+        requiresVRM0CoordinateConversion: Bool,
+        meta: VRMMeta,
+        humanoid: VRMHumanoid,
+        expressions: [VRMExpressionKey: VRMExpression],
+        lookAt: VRMLookAt,
+        firstPerson: VRMFirstPerson,
+        springBone: VRMSpringBone,
+        materials: [VRMMaterial],
+        nodeConstraints: [VRMNodeConstraint]
+    ) {
+        self.version = version
+        self.gltf = gltf
+        self.binaryChunk = binaryChunk
+        self.requiresVRM0CoordinateConversion = requiresVRM0CoordinateConversion
+        self.meta = meta
+        self.humanoid = humanoid
+        self.expressions = expressions
+        self.lookAt = lookAt
+        self.firstPerson = firstPerson
+        self.springBone = springBone
+        self.materials = materials
+        self.nodeConstraints = nodeConstraints
+    }
+}
