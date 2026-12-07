@@ -24,8 +24,8 @@ This document tracks feature parity between **VRMRealityKit** and **UniVRM (1.0 
 - [x] Hips height scaling for cross-proportion animation retargeting
 
 ## 4. VRM Animation (`VRMC_vrm_animation-1.0` / `.vrma`) (`VRMCore` + `VRMRealityKit`)
-- [ ] `VRMC_vrm_animation` schema decoding & `VRMALoader`
-- [ ] `VRMAAnimationPlayer` (`STEP` / `LINEAR` / `CUBICSPLINE` sampling, humanoid + expressions + lookAt, looping, speed, cross-fade)
+- [x] `VRMC_vrm_animation` schema decoding & `VRMALoader`
+- [x] `VRMAAnimationPlayer` (`STEP` / `LINEAR` / `CUBICSPLINE` sampling, humanoid + expressions + lookAt, looping, speed, cross-fade)
 
 ## 5. SpringBone & Node Constraints (`VRMCore`)
 - [x] Verlet physics solver, sphere & capsule colliders, `center` space, sub-stepping, external force
