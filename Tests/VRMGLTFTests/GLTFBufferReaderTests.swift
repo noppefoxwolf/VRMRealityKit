@@ -1,0 +1,160 @@
+import Foundation
+import Testing
+@testable import VRMGLTF
+
+@Suite("GLTFBufferReader Tests")
+struct GLTFBufferReaderTests {
+    private func appendLE<T: FixedWidthInteger>(_ data: inout Data, _ value: T) {
+        var le = value.littleEndian
+        Swift.withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private func appendFloat(_ data: inout Data, _ value: Float) {
+        appendLE(&data, value.bitPattern)
+    }
+
+    @Test func readsInterleavedVec3PositionsAndNormalizedWeights() throws {
+        // Interleaved buffer: [pos.x, pos.y, pos.z (12B), weight0..3 as UBYTE normalized (4B)] = 16B stride
+        var bin = Data()
+        // Vertex 0
+        appendFloat(&bin, 1.0); appendFloat(&bin, 2.0); appendFloat(&bin, 3.0)
+        bin.append(contentsOf: [255, 0, 0, 0])
+        // Vertex 1
+        appendFloat(&bin, -4.0); appendFloat(&bin, 5.5); appendFloat(&bin, 0.25)
+        bin.append(contentsOf: [128, 127, 0, 0])
+
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": \(bin.count) }],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": \(bin.count), "byteStride": 16 }
+          ],
+          "accessors": [
+            { "bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": 2, "type": "VEC3" },
+            { "bufferView": 0, "byteOffset": 12, "componentType": 5121, "normalized": true, "count": 2, "type": "VEC4" }
+          ]
+        }
+        """
+
+        let doc = try GLTFDocument.decode(from: Data(json.utf8))
+        let reader = GLTFBufferReader(document: doc, binaryChunk: bin)
+
+        let positions = try reader.readVec3(accessorIndex: 0)
+        #expect(positions == [SIMD3<Float>(1, 2, 3), SIMD3<Float>(-4, 5.5, 0.25)])
+
+        let weights = try reader.readVec4(accessorIndex: 1)
+        #expect(weights.count == 2)
+        #expect(abs(weights[0].x - 1.0) < 1e-5)
+        #expect(abs(weights[1].x - (128.0 / 255.0)) < 1e-5)
+        #expect(abs(weights[1].y - (127.0 / 255.0)) < 1e-5)
+    }
+
+    @Test func readsSparseMorphTargetWithoutBaseBufferView() throws {
+        // Common in VRM: morph target accessor has no bufferView (defaults to zeros) + sparse overrides
+        var bin = Data()
+        // bufferView 0: sparse indices [1, 3] as UNSIGNED_SHORT (4 bytes)
+        appendLE(&bin, UInt16(1))
+        appendLE(&bin, UInt16(3))
+        // bufferView 1: sparse values (2 x VEC3 float = 24 bytes)
+        appendFloat(&bin, 0.1); appendFloat(&bin, 0.2); appendFloat(&bin, 0.3)
+        appendFloat(&bin, -0.5); appendFloat(&bin, 0.0); appendFloat(&bin, 1.0)
+
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": \(bin.count) }],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 4 },
+            { "buffer": 0, "byteOffset": 4, "byteLength": 24 }
+          ],
+          "accessors": [
+            {
+              "componentType": 5126,
+              "count": 4,
+              "type": "VEC3",
+              "sparse": {
+                "count": 2,
+                "indices": { "bufferView": 0, "byteOffset": 0, "componentType": 5123 },
+                "values": { "bufferView": 1, "byteOffset": 0 }
+              }
+            }
+          ]
+        }
+        """
+
+        let doc = try GLTFDocument.decode(from: Data(json.utf8))
+        let reader = GLTFBufferReader(document: doc, binaryChunk: bin)
+
+        let deltas = try reader.readVec3(accessorIndex: 0)
+        #expect(deltas.count == 4)
+        #expect(deltas[0] == SIMD3<Float>(0, 0, 0))
+        #expect(deltas[1] == SIMD3<Float>(0.1, 0.2, 0.3))
+        #expect(deltas[2] == SIMD3<Float>(0, 0, 0))
+        #expect(deltas[3] == SIMD3<Float>(-0.5, 0.0, 1.0))
+    }
+
+    @Test func readsIndicesAndJointIndicesAcrossComponentTypes() throws {
+        var bin = Data()
+        // bufferView 0: 3 indices as UNSIGNED_SHORT
+        appendLE(&bin, UInt16(0)); appendLE(&bin, UInt16(2)); appendLE(&bin, UInt16(1))
+        // pad 2 bytes
+        bin.append(contentsOf: [0, 0])
+        // bufferView 1: 1 x JOINTS_0 as UNSIGNED_BYTE
+        bin.append(contentsOf: [1, 4, 7, 0])
+
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": \(bin.count) }],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 6 },
+            { "buffer": 0, "byteOffset": 8, "byteLength": 4 }
+          ],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5123, "count": 3, "type": "SCALAR" },
+            { "bufferView": 1, "componentType": 5121, "count": 1, "type": "VEC4" }
+          ]
+        }
+        """
+
+        let doc = try GLTFDocument.decode(from: Data(json.utf8))
+        let reader = GLTFBufferReader(document: doc, binaryChunk: bin)
+
+        let indices = try reader.readIndices(accessorIndex: 0)
+        #expect(indices == [0, 2, 1])
+
+        let joints = try reader.readJointIndices(accessorIndex: 1)
+        #expect(joints == [SIMD4<UInt16>(1, 4, 7, 0)])
+    }
+
+    @Test func readsImageFromBufferViewAndDataURI() throws {
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47])
+        let base64 = pngBytes.base64EncodedString()
+
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": 4 }],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 4 }
+          ],
+          "images": [
+            { "bufferView": 0, "mimeType": "image/png" },
+            { "uri": "data:image/png;base64,\(base64)" }
+          ]
+        }
+        """
+
+        let doc = try GLTFDocument.decode(from: Data(json.utf8))
+        let reader = GLTFBufferReader(document: doc, binaryChunk: pngBytes)
+
+        let img0 = try reader.readImageData(imageIndex: 0)
+        #expect(img0.data == pngBytes)
+        #expect(img0.mimeType == "image/png")
+
+        let img1 = try reader.readImageData(imageIndex: 1)
+        #expect(img1.data == pngBytes)
+        #expect(img1.mimeType == "image/png")
+    }
+}
