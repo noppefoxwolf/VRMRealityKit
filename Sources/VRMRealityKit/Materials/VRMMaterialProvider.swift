@@ -131,7 +131,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                 lightingModel: .unlit
             )
 
-            let baseTint = colorFromSIMD4(mtoon.baseColorFactor)
+            let baseTint = Self.colorFromSIMD4(mtoon.baseColorFactor)
             if let baseTex = textures.texture(at: mtoon.baseColorTextureIndex, semantic: .color) {
                 material.baseColor = CustomMaterial.BaseColor(tint: baseTint, texture: .init(baseTex))
             } else {
@@ -209,7 +209,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
 
         // Fallback (visionOS or `.standardOnly`): PhysicallyBasedMaterial
         var fallback = PhysicallyBasedMaterial()
-        let tint = colorFromSIMD4(mtoon.baseColorFactor)
+        let tint = Self.colorFromSIMD4(mtoon.baseColorFactor)
         if let baseTex = textures.texture(at: mtoon.baseColorTextureIndex, semantic: .color) {
             fallback.baseColor = PhysicallyBasedMaterial.BaseColor(tint: tint, texture: .init(baseTex))
         } else {
@@ -231,7 +231,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
 
     private func buildUnlit(_ std: VRMStandardMaterial, textures: VRMTextureCache) -> UnlitMaterial {
         var mat = UnlitMaterial()
-        let tint = colorFromSIMD4(std.baseColorFactor)
+        let tint = Self.colorFromSIMD4(std.baseColorFactor)
         if let tex = textures.texture(at: std.baseColorTextureIndex, semantic: .color) {
             mat.color = UnlitMaterial.BaseColor(tint: tint, texture: .init(tex))
         } else {
@@ -246,7 +246,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
 
     private func buildPBR(_ std: VRMStandardMaterial, textures: VRMTextureCache) -> PhysicallyBasedMaterial {
         var mat = PhysicallyBasedMaterial()
-        let tint = colorFromSIMD4(std.baseColorFactor)
+        let tint = Self.colorFromSIMD4(std.baseColorFactor)
         if let tex = textures.texture(at: std.baseColorTextureIndex, semantic: .color) {
             mat.baseColor = PhysicallyBasedMaterial.BaseColor(tint: tint, texture: .init(tex))
         } else {

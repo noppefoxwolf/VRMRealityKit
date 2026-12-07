@@ -42,7 +42,7 @@ enum VRMMeshBuilder {
             let skin = document.gltf.skins[skinIdx]
             let skelID = "vrm_skeleton_\(skinIdx)"
             let skeleton = try buildSkeleton(id: skelID, skin: skin, document: document, reader: reader)
-            contents.skeletons = MeshResource.SkeletonCollection([skeleton])
+            contents.skeletons = MeshSkeletonCollection([skeleton])
             skeletonID = skelID
             jointNodeIndices = skin.joints
         }
@@ -117,7 +117,8 @@ enum VRMMeshBuilder {
                     influences.append(MeshJointInfluence(jointIndex: Int(j.z), weight: w.z * invSum))
                     influences.append(MeshJointInfluence(jointIndex: Int(j.w), weight: w.w * invSum))
                 }
-                part.jointInfluences = MeshBuffers.JointInfluences(
+                part.skeletonID = skeletonID
+                part.jointInfluences = MeshResource.JointInfluences(
                     influences: MeshBuffer(influences),
                     influencesPerVertex: 4
                 )
@@ -125,27 +126,16 @@ enum VRMMeshBuilder {
 
             // Morph Targets / BlendShapes
             if !prim.targets.isEmpty {
-                var blendShapes: [MeshResource.BlendShape] = []
                 for (tIdx, targetAttrs) in prim.targets.enumerated() {
                     let name = tIdx < morphTargetNames.count ? morphTargetNames[tIdx] : "morph_\(tIdx)"
-                    var shape = MeshResource.BlendShape(id: name)
                     if let dPosAcc = targetAttrs["POSITION"] {
                         var deltaPos = try reader.readVec3(accessorIndex: dPosAcc)
                         if convertVRM0 {
                             deltaPos = deltaPos.map { VRMCoordinateConverter.convertVRM0PositionToVRM1($0) }
                         }
-                        shape.positions = MeshBuffers.Positions(deltaPos)
+                        part.setBlendShapeOffsets(named: name, buffer: MeshBuffers.BlendShapeOffsets(deltaPos))
                     }
-                    if let dNormAcc = targetAttrs["NORMAL"] {
-                        var deltaNorm = try reader.readVec3(accessorIndex: dNormAcc)
-                        if convertVRM0 {
-                            deltaNorm = deltaNorm.map { VRMCoordinateConverter.convertVRM0VectorToVRM1($0) }
-                        }
-                        shape.normals = MeshBuffers.Normals(deltaNorm)
-                    }
-                    blendShapes.append(shape)
                 }
-                part.blendShapes = MeshResource.BlendShapeCollection(blendShapes)
             }
 
             parts.append(part)
@@ -161,13 +151,10 @@ enum VRMMeshBuilder {
 
         let modelID = "mesh_\(meshIndex)"
         let model = MeshResource.Model(id: modelID, parts: parts)
-        contents.models = MeshResource.ModelCollection([model])
+        contents.models = MeshModelCollection([model])
 
-        var instance = MeshResource.Instance(id: "inst_\(meshIndex)", model: modelID)
-        if let skeletonID {
-            instance.skeleton = skeletonID
-        }
-        contents.instances = MeshResource.InstanceCollection([instance])
+        let instance = MeshResource.Instance(id: "inst_\(meshIndex)", model: modelID)
+        contents.instances = MeshInstanceCollection([instance])
 
         let meshResource = try MeshResource.generate(from: contents)
         return VRMBuiltMesh(
