@@ -1,0 +1,135 @@
+import Foundation
+import VRMGLTF
+
+/// Pure-Swift hierarchical scene graph maintaining rest poses, current local transforms,
+/// and forward-kinematic world transforms for all glTF nodes in a VRM model.
+public struct VRMNodeGraph: Sendable {
+    public let restTransforms: [VRMTransform]
+    public var localTransforms: [VRMTransform]
+    public let parents: [Int?]
+    public let children: [[Int]]
+    public private(set) var worldMatrices: [VRMMatrix4x4]
+    public private(set) var worldRotations: [VRMQuaternion]
+    /// Model-root world transform (separating VRM Model Space from Scene World Space).
+    public var modelRootTransform: VRMTransform = .identity
+
+    private let topologicalOrder: [Int]
+
+    public var nodeCount: Int { restTransforms.count }
+
+    public init(
+        restTransforms: [VRMTransform],
+        parents: [Int?],
+        children: [[Int]]
+    ) {
+        self.restTransforms = restTransforms
+        self.localTransforms = restTransforms
+        self.parents = parents
+        self.children = children
+        self.worldMatrices = Array(repeating: .identity, count: restTransforms.count)
+        self.worldRotations = Array(repeating: .identity, count: restTransforms.count)
+        self.topologicalOrder = Self.computeTopologicalOrder(count: restTransforms.count, parents: parents, children: children)
+        updateWorldTransforms()
+    }
+
+    /// Builds a `VRMNodeGraph` from a normalized `VRMDocument` (applying VRM 0.x coordinate conversion if needed).
+    public init(document: VRMDocument) {
+        let nodes = document.gltf.nodes
+        var rest: [VRMTransform] = []
+        rest.reserveCapacity(nodes.count)
+        var parents = [Int?](repeating: nil, count: nodes.count)
+        var children = [[Int]](repeating: [], count: nodes.count)
+
+        for (index, node) in nodes.enumerated() {
+            var transform: VRMTransform
+            if let mat = node.matrix, mat.count == 16 {
+                transform = VRMMatrix4x4(columnMajor: mat).decomposedTransform()
+            } else {
+                let t = node.translation.flatMap { $0.count >= 3 ? SIMD3<Float>($0[0], $0[1], $0[2]) : nil } ?? .zero
+                let r = node.rotation.map { VRMQuaternion(array: $0).normalized } ?? .identity
+                let s = node.scale.flatMap { $0.count >= 3 ? SIMD3<Float>($0[0], $0[1], $0[2]) : nil } ?? SIMD3<Float>(1, 1, 1)
+                transform = VRMTransform(translation: t, rotation: r, scale: s)
+            }
+            if document.requiresVRM0CoordinateConversion {
+                transform = VRMCoordinateConverter.convertVRM0TransformToVRM1(transform)
+            }
+            rest.append(transform)
+
+            for child in node.children where child >= 0 && child < nodes.count {
+                parents[child] = index
+                children[index].append(child)
+            }
+        }
+
+        self.init(restTransforms: rest, parents: parents, children: children)
+    }
+
+    public mutating func resetToRestPose() {
+        localTransforms = restTransforms
+        updateWorldTransforms()
+    }
+
+    public mutating func updateWorldTransforms() {
+        let rootMatrix = VRMMatrix4x4(transform: modelRootTransform)
+        let rootRot = modelRootTransform.rotation.normalized
+
+        for idx in topologicalOrder {
+            let local = localTransforms[idx]
+            let localMat = VRMMatrix4x4(transform: local)
+            if let parent = parents[idx] {
+                worldMatrices[idx] = worldMatrices[parent] * localMat
+                worldRotations[idx] = (worldRotations[parent] * local.rotation).normalized
+            } else {
+                worldMatrices[idx] = rootMatrix * localMat
+                worldRotations[idx] = (rootRot * local.rotation).normalized
+            }
+        }
+    }
+
+    public func worldPosition(of nodeIndex: Int) -> SIMD3<Float> {
+        let c3 = worldMatrices[nodeIndex].c3
+        return SIMD3<Float>(c3.x, c3.y, c3.z)
+    }
+
+    public func worldRotation(of nodeIndex: Int) -> VRMQuaternion {
+        worldRotations[nodeIndex]
+    }
+
+    public func parentWorldRotation(of nodeIndex: Int) -> VRMQuaternion {
+        if let p = parents[nodeIndex] {
+            return worldRotations[p]
+        }
+        return modelRootTransform.rotation.normalized
+    }
+
+    public func parentWorldMatrix(of nodeIndex: Int) -> VRMMatrix4x4 {
+        if let p = parents[nodeIndex] {
+            return worldMatrices[p]
+        }
+        return VRMMatrix4x4(transform: modelRootTransform)
+    }
+
+    private static func computeTopologicalOrder(count: Int, parents: [Int?], children: [[Int]]) -> [Int] {
+        var order: [Int] = []
+        order.reserveCapacity(count)
+        var visited = [Bool](repeating: false, count: count)
+        var stack: [Int] = []
+
+        for i in 0..<count where parents[i] == nil {
+            stack.append(i)
+        }
+        while !stack.isEmpty {
+            let curr = stack.removeLast()
+            if visited[curr] { continue }
+            visited[curr] = true
+            order.append(curr)
+            for c in children[curr].reversed() {
+                stack.append(c)
+            }
+        }
+        for i in 0..<count where !visited[i] {
+            order.append(i)
+        }
+        return order
+    }
+}
