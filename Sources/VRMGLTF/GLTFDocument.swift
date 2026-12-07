@@ -15,6 +15,7 @@ public struct GLTFDocument: Sendable, Equatable, Codable {
     public let bufferViews: [GLTFBufferView]
     public let accessors: [GLTFAccessor]
     public let skins: [GLTFSkin]
+    public let animations: [GLTFAnimation]
     public let extensionsUsed: [String]
     public let extensionsRequired: [String]
     public let extensions: [String: GLTFJSONValue]?
@@ -22,7 +23,7 @@ public struct GLTFDocument: Sendable, Equatable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case asset, scene, scenes, nodes, meshes, materials, textures, images
-        case samplers, buffers, bufferViews, accessors, skins
+        case samplers, buffers, bufferViews, accessors, skins, animations
         case extensionsUsed, extensionsRequired, extensions, extras
     }
 
@@ -41,6 +42,7 @@ public struct GLTFDocument: Sendable, Equatable, Codable {
         bufferViews = try c.decodeIfPresent([GLTFBufferView].self, forKey: .bufferViews) ?? []
         accessors = try c.decodeIfPresent([GLTFAccessor].self, forKey: .accessors) ?? []
         skins = try c.decodeIfPresent([GLTFSkin].self, forKey: .skins) ?? []
+        animations = try c.decodeIfPresent([GLTFAnimation].self, forKey: .animations) ?? []
         extensionsUsed = try c.decodeIfPresent([String].self, forKey: .extensionsUsed) ?? []
         extensionsRequired = try c.decodeIfPresent([String].self, forKey: .extensionsRequired) ?? []
         extensions = try c.decodeIfPresent([String: GLTFJSONValue].self, forKey: .extensions)

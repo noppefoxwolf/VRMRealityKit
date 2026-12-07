@@ -163,11 +163,27 @@ public struct GLTFBufferReader: Sendable {
         return document.bufferViews[index]
     }
 
-    private func readBufferViewSlice(_ index: Int) throws(GLTFBufferError) -> Data {
-        let view = try getBufferView(index)
+    private func resolveBufferData(bufferIndex: Int) throws(GLTFBufferError) -> Data {
+        if bufferIndex >= 0, bufferIndex < document.buffers.count,
+           let uri = document.buffers[bufferIndex].uri, uri.hasPrefix("data:") {
+            guard let commaIndex = uri.firstIndex(of: ",") else {
+                throw .invalidDataURI
+            }
+            let payload = String(uri[uri.index(after: commaIndex)...])
+            guard let decoded = Data(base64Encoded: payload, options: .ignoreUnknownCharacters) else {
+                throw .invalidDataURI
+            }
+            return decoded
+        }
         guard let bin = binaryChunk else {
             throw .missingBinaryBuffer
         }
+        return bin
+    }
+
+    private func readBufferViewSlice(_ index: Int) throws(GLTFBufferError) -> Data {
+        let view = try getBufferView(index)
+        let bin = try resolveBufferData(bufferIndex: view.buffer)
         guard view.byteOffset >= 0, view.byteLength >= 0, view.byteOffset + view.byteLength <= bin.count else {
             throw .byteRangeOutOfBounds(offset: view.byteOffset, length: view.byteLength, bufferSize: bin.count)
         }
@@ -181,7 +197,7 @@ public struct GLTFBufferReader: Sendable {
 
         if let bvIndex = accessor.bufferView {
             let bv = try getBufferView(bvIndex)
-            guard let bin = binaryChunk else { throw .missingBinaryBuffer }
+            let bin = try resolveBufferData(bufferIndex: bv.buffer)
             let stride = bv.byteStride ?? (compCount * compSize)
             let startOffset = bv.byteOffset + accessor.byteOffset
 
@@ -206,7 +222,7 @@ public struct GLTFBufferReader: Sendable {
         if let sparse = accessor.sparse, sparse.count > 0 {
             let indices = try readSparseIndices(sparse.indices, count: sparse.count)
             let valuesView = try getBufferView(sparse.values.bufferView)
-            guard let bin = binaryChunk else { throw .missingBinaryBuffer }
+            let bin = try resolveBufferData(bufferIndex: valuesView.buffer)
             let valuesBase = valuesView.byteOffset + sparse.values.byteOffset
             let elemByteSize = compCount * compSize
 
@@ -238,7 +254,7 @@ public struct GLTFBufferReader: Sendable {
 
         if let bvIndex = accessor.bufferView {
             let bv = try getBufferView(bvIndex)
-            guard let bin = binaryChunk else { throw .missingBinaryBuffer }
+            let bin = try resolveBufferData(bufferIndex: bv.buffer)
             let stride = bv.byteStride ?? (compCount * compSize)
             let startOffset = bv.byteOffset + accessor.byteOffset
 
@@ -263,7 +279,7 @@ public struct GLTFBufferReader: Sendable {
 
     private func readSparseIndices(_ indices: GLTFAccessorSparseIndices, count: Int) throws(GLTFBufferError) -> [UInt32] {
         let bv = try getBufferView(indices.bufferView)
-        guard let bin = binaryChunk else { throw .missingBinaryBuffer }
+        let bin = try resolveBufferData(bufferIndex: bv.buffer)
         let compSize = indices.componentType.byteSize
         let base = bv.byteOffset + indices.byteOffset
         var result: [UInt32] = []
