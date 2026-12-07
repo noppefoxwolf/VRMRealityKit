@@ -35,7 +35,7 @@ This document tracks feature parity between **VRMRealityKit** and **UniVRM (1.0 
 
 ## 6. FirstPerson Auto Mesh Splitting (`VRMCore` + `VRMRealityKit`)
 - [x] Node-level visibility switching (`firstPersonOnly` / `thirdPersonOnly` / `both`)
-- [ ] Skinning-weight-based `auto` mesh triangle splitter (`VRMFirstPersonSplitter`) separating Head-influenced triangles from Body triangles
+- [x] Skinning-weight-based `auto` mesh triangle splitter (`VRMFirstPersonSplitter`) separating Head-influenced triangles from Body triangles
 
 ## 7. MToon 1.0 Rendering & Expressions (`VRMRealityKit`)
 - [x] `MToon.metal` basic toon shading, normal map, emissive, Fresnel rim, World/Screen outline
