@@ -174,7 +174,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             material.specular = CustomMaterial.Specular(scale: mtoon.uvAnimationScrollXSpeedFactor)
             material.clearcoat = CustomMaterial.Clearcoat(scale: mtoon.uvAnimationScrollYSpeedFactor)
             material.clearcoatRoughness = CustomMaterial.ClearcoatRoughness(scale: mtoon.uvAnimationRotationSpeedFactor)
-            material.anisotropyLevel = CustomMaterial.AnisotropyLevel(scale: mtoon.rimLightingMixFactor)
+            material.opacityThreshold = mtoon.rimLightingMixFactor
 
             material.faceCulling = mtoon.doubleSided ? .none : .back
             if mtoon.alphaMode == .blend {
@@ -264,7 +264,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
         return mat
     }
 
-    static func colorFromSIMD4(_ v: SIMD4<Float>) -> PhysicallyBasedMaterial.BaseColor.Tint {
+    static func colorFromSIMD4(_ v: SIMD4<Float>) -> PhysicallyBasedMaterial.Color {
         #if canImport(UIKit)
         return .init(red: CGFloat(v.x), green: CGFloat(v.y), blue: CGFloat(v.z), alpha: CGFloat(v.w))
         #elseif canImport(AppKit)
@@ -321,7 +321,7 @@ enum VRMMaterialRuntimeUpdater {
         _ transform: VRMTextureTransformOverride,
         to material: any Material
     ) -> any Material {
-        let rkTransform = MaterialParameters.TextureCoordinateTransform(
+        let rkTransform = MaterialParameterTypes.TextureCoordinateTransform(
             offset: transform.offset,
             scale: transform.scale
         )

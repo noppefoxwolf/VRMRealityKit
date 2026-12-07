@@ -68,7 +68,7 @@ static inline float2 mtoonMatcapUV(float3 worldNormal, float3 viewDir) {
 /// - `specular.scale`: `uvAnimationScrollXSpeedFactor`
 /// - `clearcoat.scale`: `uvAnimationScrollYSpeedFactor`
 /// - `clearcoatRoughness.scale`: `uvAnimationRotationSpeedFactor`
-/// - `anisotropyLevel.scale`: `rimLightingMixFactor`
+/// - `opacityThreshold`: `rimLightingMixFactor`
 [[visible]]
 void mtoonSurfaceShader(realitykit::surface_parameters params) {
     constexpr sampler texSampler(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
@@ -127,7 +127,7 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
 
     // 5. Parametric Fresnel Rim Lighting + Rim Multiply Texture + Lighting Mix
     float rimLift = float(params.material_constants().metallic_scale());
-    float rimLightingMix = clamp(float(params.material_constants().anisotropy_level_scale()), 0.0f, 1.0f);
+    float rimLightingMix = clamp(float(params.material_constants().opacity_threshold()), 0.0f, 1.0f);
     float ndotv = saturate(dot(N, V));
     float rimFactor = pow(saturate(1.0f - ndotv + rimLift), rimFresnelPower);
     half4 rimTex = params.textures().roughness().sample(texSampler, uv);
@@ -158,9 +158,8 @@ void mtoonOutlineGeometryModifier(realitykit::geometry_parameters params) {
     float extrusion = width;
 
     if (mode > 1.5f) {
-        float3 worldPos = params.geometry().world_position();
-        float3 viewDir = params.geometry().view_direction();
-        float dist = max(length(worldPos - viewDir), 0.1f);
+        float4 viewPos = params.uniforms().model_to_view() * float4(params.geometry().model_position(), 1.0f);
+        float dist = max(length(viewPos.xyz), 0.1f);
         extrusion = width * dist;
     }
 
