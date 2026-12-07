@@ -44,4 +44,4 @@ This document tracks feature parity between **VRMRealityKit** and **UniVRM (1.0 
 - [ ] Runtime Expression `materialColorBinds` & `textureTransformBinds` propagation to RealityKit materials
 
 ## 8. VRM 1.0 Exporter (`VRMCore`)
-- [ ] `VRMExporter` serializing `VRMDocument` to VRM 1.0 `.vrm` GLB binary
+- [x] `VRMExporter` serializing `VRMDocument` to VRM 1.0 `.vrm` GLB binary
