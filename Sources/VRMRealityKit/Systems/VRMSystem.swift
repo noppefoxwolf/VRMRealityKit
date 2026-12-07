@@ -192,16 +192,21 @@ final class VRMRuntimeState {
     private func syncMorphTargets(_ morphWeights: [VRMMorphTargetKey: Float]) {
         for binding in morphBindings {
             guard !binding.morphTargetNames.isEmpty else { continue }
-            var pairs: [(String, Float)] = []
-            pairs.reserveCapacity(binding.morphTargetNames.count)
+            var nameToWeight: [String: Float] = [:]
+            nameToWeight.reserveCapacity(binding.morphTargetNames.count)
             for (idx, name) in binding.morphTargetNames.enumerated() {
-                let weight = morphWeights[VRMMorphTargetKey(node: binding.nodeIndex, index: idx)] ?? 0.0
-                pairs.append((name, weight))
+                nameToWeight[name] = morphWeights[VRMMorphTargetKey(node: binding.nodeIndex, index: idx)] ?? 0.0
             }
 
-            let data = BlendShapeWeightsData(id: "vrm_morph_\(binding.nodeIndex)", weights: pairs)
             if var comp = binding.entity.components[BlendShapeWeightsComponent.self] {
-                comp.weightSet[data.id] = data
+                for setIdx in comp.weightSet.indices {
+                    let weightNames = comp.weightSet[setIdx].weightNames
+                    var weights = comp.weightSet[setIdx].weights
+                    for (wIdx, name) in weightNames.enumerated() {
+                        weights[wIdx] = nameToWeight[name] ?? 0.0
+                    }
+                    comp.weightSet[setIdx].weights = weights
+                }
                 binding.entity.components.set(comp)
             }
         }
