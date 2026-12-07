@@ -15,6 +15,7 @@ public struct VRMFrameResult: Sendable {
 public struct VRMUpdatePipeline: Sendable {
     public let document: VRMDocument
     public var nodeGraph: VRMNodeGraph
+    public var normalizedRig: VRMNormalizedRig
     public var expressions: VRMExpressionRuntime
     public var lookAt: VRMLookAtRuntime
     public let constraints: VRMNodeConstraintRuntime
@@ -33,6 +34,7 @@ public struct VRMUpdatePipeline: Sendable {
         self.document = document
         let graph = VRMNodeGraph(document: document)
         self.nodeGraph = graph
+        self.normalizedRig = VRMNormalizedRig(humanoid: document.humanoid, restGraph: graph)
         self.expressions = VRMExpressionRuntime(expressions: document.expressions)
         self.lookAt = VRMLookAtRuntime(
             lookAt: document.lookAt,
@@ -70,15 +72,16 @@ public struct VRMUpdatePipeline: Sendable {
         let dt = max(deltaTime, 0)
         elapsedTime += dt
 
-        // 1. Reset posed bones to rest pose and apply humanoid pose overrides
+        // 1. Reset posed bones to rest pose, apply Normalized Rig, then raw bone overrides
         nodeGraph.localTransforms = nodeGraph.restTransforms
+        normalizedRig.apply(to: &nodeGraph)
         for (bone, rotOffset) in humanoidBoneRotations {
             if let nodeIdx = document.humanoid.nodeIndex(for: bone), nodeIdx < nodeGraph.nodeCount {
                 nodeGraph.localTransforms[nodeIdx].rotation = (nodeGraph.restTransforms[nodeIdx].rotation * rotOffset).normalized
             }
         }
-        if let hipsIdx = document.humanoid.nodeIndex(for: .hips), hipsIdx < nodeGraph.nodeCount {
-            nodeGraph.localTransforms[hipsIdx].translation = nodeGraph.restTransforms[hipsIdx].translation + hipsTranslationOffset
+        if let hipsIdx = document.humanoid.nodeIndex(for: .hips), hipsIdx < nodeGraph.nodeCount, vrmLengthSquared(hipsTranslationOffset) > 0 {
+            nodeGraph.localTransforms[hipsIdx].translation = nodeGraph.localTransforms[hipsIdx].translation + hipsTranslationOffset
         }
 
         // 2. Update FK before LookAt / Constraints / SpringBone

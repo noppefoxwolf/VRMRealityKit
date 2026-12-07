@@ -20,8 +20,8 @@ This document tracks feature parity between **VRMRealityKit** and **UniVRM (1.0 
 
 ## 3. Humanoid Normalized Pose & Retargeting (`VRMCore`)
 - [x] All 55 standard VRM 1.0 humanoid bones & required 17-bone check
-- [ ] Normalized T-Pose Control Rig (`VRMNormalizedRig`) — bind-pose-independent retargeting
-- [ ] Hips height scaling for cross-proportion animation retargeting
+- [x] Normalized T-Pose Control Rig (`VRMNormalizedRig`) — bind-pose-independent retargeting
+- [x] Hips height scaling for cross-proportion animation retargeting
 
 ## 4. VRM Animation (`VRMC_vrm_animation-1.0` / `.vrma`) (`VRMCore` + `VRMRealityKit`)
 - [ ] `VRMC_vrm_animation` schema decoding & `VRMALoader`
