@@ -7,20 +7,20 @@ import VRMGLTF
 
 /// Result of building a glTF mesh node for RealityKit.
 @MainActor
-public struct VRMBuiltMesh {
-    public let meshResource: MeshResource
-    public let materials: [any Material]
-    public let outlineMaterials: [(any Material)?]
-    public let skeletonID: String?
-    public let jointNodeIndices: [Int]
-    public let morphTargetNames: [String]
+struct VRMBuiltMesh {
+    let meshResource: MeshResource
+    let materials: [any Material]
+    let outlineMaterials: [(any Material)?]
+    let skeletonID: String?
+    let jointNodeIndices: [Int]
+    let morphTargetNames: [String]
 }
 
 /// Converts glTF 2.0 meshes, skins, and morph targets inside a `VRMDocument` into
 /// RealityKit `MeshResource`s with GPU skinning and BlendShape support.
 @MainActor
-public enum VRMMeshBuilder {
-    public static func buildMesh(
+enum VRMMeshBuilder {
+    static func buildMesh(
         meshIndex: Int,
         skinIndex: Int?,
         document: VRMDocument,

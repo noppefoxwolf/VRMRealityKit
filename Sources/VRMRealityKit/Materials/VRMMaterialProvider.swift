@@ -13,20 +13,12 @@ import ImageIO
 import CoreGraphics
 #endif
 
-/// Strategy controlling how VRM materials are translated into RealityKit `Material`s.
-public enum VRMMaterialStrategy: Sendable {
-    /// Uses MToon Metal `CustomMaterial` on iOS/macOS and falls back to PBR/Unlit on visionOS.
-    case automatic
-    /// Always uses standard RealityKit `PhysicallyBasedMaterial` / `UnlitMaterial`.
-    case standardOnly
-}
-
-/// Output produced by a `VRMMaterialFactory` for a single VRM material slot.
+/// Output produced by a `VRMMaterialProvider` for a single VRM material slot.
 public struct VRMBuiltMaterial: @unchecked Sendable {
     public let surface: any Material
     /// Optional back-face outline material when MToon outline is enabled.
     public let outline: (any Material)?
-    /// Render queue sorting offset derived from MToon `renderQueueOffsetNumber` & `transparentWithZWrite`.
+    /// Render queue sorting offset derived from MToon `renderQueueOffsetNumber` and `transparentWithZWrite`.
     public let renderOrderOffset: Int
 
     public init(surface: any Material, outline: (any Material)? = nil, renderOrderOffset: Int = 0) {
@@ -36,10 +28,10 @@ public struct VRMBuiltMaterial: @unchecked Sendable {
     }
 }
 
-/// Extensible factory protocol allowing apps (e.g., visionOS apps using `ShaderGraphMaterial`)
+/// Extensible protocol allowing apps (for example, visionOS apps using `ShaderGraphMaterial`)
 /// to customize how `VRMMaterial` definitions map to RealityKit `Material` instances.
 @MainActor
-public protocol VRMMaterialFactory {
+public protocol VRMMaterialProvider {
     func makeMaterial(
         for vrmMaterial: VRMMaterial,
         textures: VRMTextureCache
@@ -89,17 +81,17 @@ public final class VRMTextureCache {
     }
 }
 
-/// Default `VRMMaterialFactory` supporting full MToon 1.0 Metal `CustomMaterial` (iOS/macOS)
+/// Default `VRMMaterialProvider` supporting full MToon 1.0 Metal `CustomMaterial` (iOS/macOS)
 /// and PBR/Unlit materials across all Apple platforms (including visionOS).
 @MainActor
-public final class VRMDefaultMaterialFactory: VRMMaterialFactory {
-    public let strategy: VRMMaterialStrategy
+public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
+    public let mode: VRMConfiguration.MaterialMode
     #if !os(visionOS) && canImport(Metal)
     private let metalLibrary: (any MTLLibrary)?
     #endif
 
-    public init(strategy: VRMMaterialStrategy = .automatic) {
-        self.strategy = strategy
+    public init(mode: VRMConfiguration.MaterialMode = .automatic) {
+        self.mode = mode
         #if !os(visionOS) && canImport(Metal)
         if let device = MTLCreateSystemDefaultDevice() {
             self.metalLibrary = try? device.makeDefaultLibrary(bundle: Bundle.module)
@@ -132,7 +124,7 @@ public final class VRMDefaultMaterialFactory: VRMMaterialFactory {
         let renderOrder = baseQueueOffset + mtoon.renderQueueOffsetNumber
 
         #if !os(visionOS) && canImport(Metal)
-        if strategy == .automatic, let library = metalLibrary {
+        if mode == .automatic, let library = metalLibrary {
             let surfaceShader = CustomMaterial.SurfaceShader(named: "mtoonSurfaceShader", in: library)
             var material = try CustomMaterial(
                 surfaceShader: surfaceShader,
@@ -299,7 +291,7 @@ enum VRMMaterialRuntimeUpdater {
         }
 
         let blended = baseColor + (override.targetValue - baseColor) * w
-        let tint = VRMDefaultMaterialFactory.colorFromSIMD4(blended)
+        let tint = VRMDefaultMaterialProvider.colorFromSIMD4(blended)
 
         #if !os(visionOS) && canImport(Metal)
         if var custom = material as? CustomMaterial {

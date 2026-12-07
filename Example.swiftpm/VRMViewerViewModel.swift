@@ -4,34 +4,6 @@ import RealityKit
 import simd
 import VRMRealityKit
 
-enum MaterialStrategyOption: String, CaseIterable, Identifiable {
-    case automatic = "Automatic (MToon)"
-    case standardOnly = "Standard (PBR)"
-
-    var id: String { rawValue }
-
-    var strategy: VRMMaterialStrategy {
-        switch self {
-        case .automatic: .automatic
-        case .standardOnly: .standardOnly
-        }
-    }
-}
-
-enum ViewModeOption: String, CaseIterable, Identifiable {
-    case thirdPerson = "Third Person"
-    case firstPerson = "First Person"
-
-    var id: String { rawValue }
-
-    var viewMode: VRMViewMode {
-        switch self {
-        case .thirdPerson: .thirdPerson
-        case .firstPerson: .firstPerson
-        }
-    }
-}
-
 enum DemoPose: String, CaseIterable, Identifiable {
     case relaxed = "Relaxed"
     case tPose = "T-Pose"
@@ -49,13 +21,15 @@ final class VRMViewerViewModel {
     let cameraEntity: PerspectiveCamera
     private let avatarAnchor: Entity
 
-    // MARK: - Loaded Model State
+    // MARK: - Loaded Avatar State
 
-    private(set) var model: VRMModel?
+    private(set) var avatar: Entity?
     private(set) var isLoading = false
     private(set) var errorMessage: String?
     private(set) var currentSourceName = "Seed-san.vrm"
     private var currentData: Data?
+
+    var vrm: VRMComponent? { avatar?.vrm }
 
     // MARK: - Orbit Camera State
 
@@ -103,11 +77,11 @@ final class VRMViewerViewModel {
     var demoPose: DemoPose = .relaxed {
         didSet { applyDemoPose() }
     }
-    var viewMode: ViewModeOption = .thirdPerson {
-        didSet { model?.controller.viewMode = viewMode.viewMode }
+    var viewMode: VRMComponent.ViewMode = .thirdPerson {
+        didSet { avatar?.vrm?.viewMode = viewMode }
     }
-    var materialStrategy: MaterialStrategyOption = .automatic
-    var enableOutline = true
+    var materialMode: VRMConfiguration.MaterialMode = .automatic
+    var isOutlineEnabled = true
 
     // MARK: - Init
 
@@ -199,26 +173,25 @@ final class VRMViewerViewModel {
         errorMessage = nil
 
         do {
-            let options = VRMLoadOptions(
-                materialStrategy: materialStrategy.strategy,
-                springBoneConfiguration: VRMSpringBoneConfiguration(
+            let configuration = VRMConfiguration(
+                materialMode: materialMode,
+                springBone: VRMSpringBoneConfiguration(
                     isEnabled: isSpringBoneEnabled,
                     externalForce: SIMD3<Float>(windX, 0, windZ)
                 ),
-                initialViewMode: viewMode.viewMode,
-                enableOutline: enableOutline,
-                autoRegisterSystem: true
+                viewMode: viewMode,
+                isOutlineEnabled: isOutlineEnabled
             )
 
-            let loaded = try await VRMLoader.load(data: data, options: options)
+            let loadedAvatar = try await Entity.loadVRM(data: data, configuration: configuration)
 
             for child in avatarAnchor.children {
                 child.removeFromParent()
             }
-            avatarAnchor.addChild(loaded.entity)
-            model = loaded
+            avatarAnchor.addChild(loadedAvatar)
+            avatar = loadedAvatar
 
-            reapplyControllerState()
+            reapplyComponentState()
             isLoading = false
         } catch {
             isLoading = false
@@ -226,23 +199,23 @@ final class VRMViewerViewModel {
         }
     }
 
-    // MARK: - Controller Controls
+    // MARK: - ECS Component Controls
 
     func setExpression(_ preset: VRMExpressionPreset, weight: Float) {
         expressionWeights[preset] = weight
-        model?.controller.setExpression(preset, weight: weight)
+        avatar?.vrmExpressions?[preset] = weight
     }
 
     func resetExpressions() {
         expressionWeights.removeAll()
-        model?.controller.resetExpressions()
+        avatar?.vrmExpressions?.reset()
     }
 
     func resetSpringBones() {
         windX = 0
         windZ = 0
         applySpringBone()
-        model?.controller.resetSpringBones()
+        avatar?.vrmSpringBone?.reset()
     }
 
     func resetCamera() {
@@ -265,58 +238,56 @@ final class VRMViewerViewModel {
         cameraEntity.look(at: target, from: target + offset, relativeTo: nil)
     }
 
-    private func reapplyControllerState() {
-        guard let controller = model?.controller else { return }
-        controller.resetExpressions()
+    private func reapplyComponentState() {
+        guard avatar != nil else { return }
+        avatar?.vrmExpressions?.reset()
         for (preset, weight) in expressionWeights where weight > 0 {
-            controller.setExpression(preset, weight: weight)
+            avatar?.vrmExpressions?[preset] = weight
         }
         applyLookAt()
         applySpringBone()
         applyDemoPose()
-        controller.viewMode = viewMode.viewMode
+        avatar?.vrm?.viewMode = viewMode
     }
 
     private func applyLookAt() {
-        guard let controller = model?.controller else { return }
-        if isLookAtEnabled {
-            controller.lookAtTarget = .angles(yawDegrees: lookAtYaw, pitchDegrees: lookAtPitch)
-        } else {
-            controller.lookAtTarget = .none
-        }
+        avatar?.vrmLookAt?.isEnabled = isLookAtEnabled
+        avatar?.vrmLookAt?.target = isLookAtEnabled
+            ? .angles(yawDegrees: lookAtYaw, pitchDegrees: lookAtPitch)
+            : .none
     }
 
     private func applySpringBone() {
-        guard let controller = model?.controller else { return }
-        controller.springBoneConfiguration.isEnabled = isSpringBoneEnabled
-        controller.springBoneConfiguration.externalForce = SIMD3<Float>(windX, 0, windZ)
+        avatar?.vrmSpringBone?.isEnabled = isSpringBoneEnabled
+        avatar?.vrmSpringBone?.externalForce = SIMD3<Float>(windX, 0, windZ)
     }
 
     private func applyDemoPose() {
-        guard let controller = model?.controller else { return }
-        controller.clearHumanoidPose()
+        var pose = VRMHumanoidPoseComponent()
 
         switch demoPose {
         case .tPose:
             break
         case .relaxed:
             let armDown: Float = 1.15
-            controller.setNormalizedBoneRotation(.leftUpperArm, simd_quatf(angle: -armDown, axis: SIMD3<Float>(0, 0, 1)))
-            controller.setNormalizedBoneRotation(.rightUpperArm, simd_quatf(angle: armDown, axis: SIMD3<Float>(0, 0, 1)))
-            controller.setNormalizedBoneRotation(.leftLowerArm, simd_quatf(angle: 0.12, axis: SIMD3<Float>(0, 1, 0)))
-            controller.setNormalizedBoneRotation(.rightLowerArm, simd_quatf(angle: -0.12, axis: SIMD3<Float>(0, 1, 0)))
+            pose[normalized: .leftUpperArm] = simd_quatf(angle: -armDown, axis: SIMD3<Float>(0, 0, 1))
+            pose[normalized: .rightUpperArm] = simd_quatf(angle: armDown, axis: SIMD3<Float>(0, 0, 1))
+            pose[normalized: .leftLowerArm] = simd_quatf(angle: 0.12, axis: SIMD3<Float>(0, 1, 0))
+            pose[normalized: .rightLowerArm] = simd_quatf(angle: -0.12, axis: SIMD3<Float>(0, 1, 0))
         case .wave:
-            controller.setNormalizedBoneRotation(.leftUpperArm, simd_quatf(angle: -1.15, axis: SIMD3<Float>(0, 0, 1)))
-            controller.setNormalizedBoneRotation(.rightUpperArm, simd_quatf(angle: -0.55, axis: SIMD3<Float>(0, 0, 1)))
-            controller.setNormalizedBoneRotation(.rightLowerArm, simd_quatf(angle: -1.25, axis: SIMD3<Float>(0, 0, 1)))
-            controller.setNormalizedBoneRotation(.head, simd_quatf(angle: 0.12, axis: SIMD3<Float>(0, 0, 1)))
+            pose[normalized: .leftUpperArm] = simd_quatf(angle: -1.15, axis: SIMD3<Float>(0, 0, 1))
+            pose[normalized: .rightUpperArm] = simd_quatf(angle: -0.55, axis: SIMD3<Float>(0, 0, 1))
+            pose[normalized: .rightLowerArm] = simd_quatf(angle: -1.25, axis: SIMD3<Float>(0, 0, 1))
+            pose[normalized: .head] = simd_quatf(angle: 0.12, axis: SIMD3<Float>(0, 0, 1))
         }
+
+        avatar?.vrmHumanoidPose = pose
     }
 
     // MARK: - Formatting Helpers
 
     var versionLabel: String {
-        guard let version = model?.version else { return "—" }
+        guard let version = vrm?.version else { return "—" }
         switch version {
         case .vrm0(let spec): return "VRM 0.x (\(spec))"
         case .vrm1(let spec): return "VRM 1.0 (\(spec))"

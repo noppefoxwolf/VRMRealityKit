@@ -4,12 +4,6 @@ import RealityKit
 import simd
 import VRMCore
 
-/// Camera perspective mode controlling VRM FirstPerson mesh visibility annotations.
-public enum VRMViewMode: Sendable, Equatable {
-    case thirdPerson
-    case firstPerson
-}
-
 /// Internal binding between a skinned `ModelEntity` and its skeleton joint node indices.
 @MainActor
 struct VRMSkinnedMeshBinding {
@@ -35,138 +29,115 @@ struct VRMMaterialSlotBinding {
     let baseMaterials: [any Material]
 }
 
-/// High-level, `@MainActor`-isolated controller for driving a loaded VRM avatar in RealityKit.
-///
-/// Controls Expressions (morphs + material colors + UV transforms), LookAt gaze,
-/// Normalized T-Pose / Humanoid poses, `.vrma` Animations, SpringBone secondary physics
-/// (including dynamic external colliders), and FirstPerson visibility.
-@MainActor
-public final class VRMController {
-    public let document: VRMDocument
-    public let rootEntity: Entity
-    public private(set) var pipeline: VRMUpdatePipeline
-    public var animationPlayer: VRMAnimationPlayer = VRMAnimationPlayer()
+/// Internal RealityKit component holding non-serializable runtime simulation bindings for `VRMSystem`.
+struct VRMRuntimeComponent: Component, @unchecked Sendable {
+    let state: VRMRuntimeState
+}
 
-    /// Node index -> RealityKit Entity (for hierarchical transforms & FirstPerson visibility).
-    public let nodeEntities: [Int: Entity]
-    /// Auto-split head-only entities hidden in `.firstPerson` mode.
+/// Per-entity runtime bridge driven exclusively by `VRMSystem` each frame.
+@MainActor
+final class VRMRuntimeState {
+    let document: VRMDocument
+    var pipeline: VRMUpdatePipeline
+    var animationPlayer = VRMAnimationPlayer()
+
+    let nodeEntities: [Int: Entity]
     private let firstPersonHiddenEntities: [Entity]
     private let skinnedBindings: [VRMSkinnedMeshBinding]
     private let morphBindings: [VRMMorphMeshBinding]
     private let materialBindings: [VRMMaterialSlotBinding]
 
-    public var viewMode: VRMViewMode {
-        didSet { applyFirstPersonVisibility() }
-    }
+    private var lastViewMode: VRMComponent.ViewMode?
+    private var lastSpringBoneResetCount: UInt64 = 0
+    private var lastAnimationRevision: UInt64 = 0
+    private var hasActiveMaterialOverrides = false
 
     init(
         document: VRMDocument,
-        rootEntity: Entity,
         pipeline: VRMUpdatePipeline,
         nodeEntities: [Int: Entity],
         firstPersonHiddenEntities: [Entity],
         skinnedBindings: [VRMSkinnedMeshBinding],
         morphBindings: [VRMMorphMeshBinding],
         materialBindings: [VRMMaterialSlotBinding],
-        initialViewMode: VRMViewMode
+        initialViewMode: VRMComponent.ViewMode
     ) {
         self.document = document
-        self.rootEntity = rootEntity
         self.pipeline = pipeline
         self.nodeEntities = nodeEntities
         self.firstPersonHiddenEntities = firstPersonHiddenEntities
         self.skinnedBindings = skinnedBindings
         self.morphBindings = morphBindings
         self.materialBindings = materialBindings
-        self.viewMode = initialViewMode
-        applyFirstPersonVisibility()
+        applyFirstPersonVisibility(for: initialViewMode)
     }
 
-    // MARK: - VRM Animation (.vrma) API
+    func update(entity: Entity, deltaTime: Float) {
+        syncModelRootTransform(for: entity)
 
-    public func playAnimation(_ clip: VRMAnimationClip, fadeDuration: Float = 0.2, loop: Bool = true) {
-        animationPlayer.play(clip, fadeDuration: fadeDuration, loop: loop)
-    }
+        // 1. FirstPerson visibility from VRMComponent
+        if let vrm = entity.components[VRMComponent.self], vrm.viewMode != lastViewMode {
+            applyFirstPersonVisibility(for: vrm.viewMode)
+        }
 
-    public func stopAnimation() {
-        animationPlayer.stop()
-        pipeline.normalizedRig.clear()
-    }
-
-    // MARK: - Expressions API
-
-    public func setExpression(_ preset: VRMExpressionPreset, weight: Float) {
-        pipeline.expressions.setWeight(weight, for: .preset(preset))
-    }
-
-    public func setExpression(_ key: VRMExpressionKey, weight: Float) {
-        pipeline.expressions.setWeight(weight, for: key)
-    }
-
-    public func expressionWeight(for preset: VRMExpressionPreset) -> Float {
-        pipeline.expressions.weight(for: .preset(preset))
-    }
-
-    public func resetExpressions() {
+        // 2. Expressions from VRMExpressionComponent
         pipeline.expressions.reset()
-    }
+        if let expressions = entity.components[VRMExpressionComponent.self] {
+            for (key, weight) in expressions.weights {
+                pipeline.expressions.setWeight(weight, for: key)
+            }
+        }
 
-    // MARK: - LookAt API
+        // 3. LookAt from VRMLookAtComponent
+        if let lookAt = entity.components[VRMLookAtComponent.self] {
+            pipeline.lookAt.target = lookAt.isEnabled ? lookAt.target : .none
+        } else {
+            pipeline.lookAt.target = .none
+        }
 
-    public var lookAtTarget: VRMLookAtTarget {
-        get { pipeline.lookAt.target }
-        set { pipeline.lookAt.target = newValue }
-    }
-
-    // MARK: - Humanoid & Normalized Rig API
-
-    /// Sets a rotation in VRM 1.0 Normalized T-Pose space (independent of bind-pose bone roll).
-    public func setNormalizedBoneRotation(_ bone: VRMHumanoidBone, _ rotation: simd_quatf) {
-        pipeline.normalizedRig.setNormalizedRotation(VRMQuaternion(rotation), for: bone)
-    }
-
-    /// Sets a raw local rotation offset relative to the model's rest pose.
-    public func setBoneRotation(_ bone: VRMHumanoidBone, _ rotation: simd_quatf) {
-        pipeline.setHumanoidBoneRotation(bone, VRMQuaternion(rotation))
-    }
-
-    public var hipsTranslationOffset: SIMD3<Float> {
-        get { pipeline.hipsTranslationOffset }
-        set { pipeline.hipsTranslationOffset = newValue }
-    }
-
-    public func clearHumanoidPose() {
+        // 4. Humanoid pose overrides from VRMHumanoidPoseComponent
         pipeline.clearHumanoidPose()
         pipeline.normalizedRig.clear()
-    }
+        if let pose = entity.components[VRMHumanoidPoseComponent.self] {
+            for (bone, rotation) in pose.normalizedRotations {
+                pipeline.normalizedRig.setNormalizedRotation(VRMQuaternion(rotation), for: bone)
+            }
+            for (bone, rotation) in pose.boneRotations {
+                pipeline.setHumanoidBoneRotation(bone, VRMQuaternion(rotation))
+            }
+            pipeline.hipsTranslationOffset = pose.hipsTranslationOffset
+        }
 
-    // MARK: - SpringBone & Dynamic External Colliders API
+        // 5. SpringBone configuration, dynamic colliders, and reset requests
+        if let springBone = entity.components[VRMSpringBoneComponent.self] {
+            pipeline.springBone.configuration = springBone.configuration
+            pipeline.springBone.clearExternalColliders()
+            for collider in springBone.externalColliders.values {
+                pipeline.springBone.setExternalCollider(collider)
+            }
+            if springBone.resetCount != lastSpringBoneResetCount {
+                lastSpringBoneResetCount = springBone.resetCount
+                pipeline.resetSpringBones()
+            }
+        }
 
-    public var springBoneConfiguration: VRMSpringBoneConfiguration {
-        get { pipeline.springBone.configuration }
-        set { pipeline.springBone.configuration = newValue }
-    }
+        // 6. VRMA animation playback (applied on top of static component state)
+        if let animation = entity.components[VRMAnimationComponent.self] {
+            if animation.playbackRevision != lastAnimationRevision {
+                lastAnimationRevision = animation.playbackRevision
+                if let clip = animation.clip {
+                    animationPlayer.play(clip, fadeDuration: animation.fadeDuration, loop: animation.isLooping)
+                } else {
+                    animationPlayer.stop()
+                }
+            }
+            animationPlayer.isPlaying = animation.isPlaying
+            animationPlayer.isLooping = animation.isLooping
+            animationPlayer.speed = animation.speed
+            animationPlayer.update(deltaTime: deltaTime, applyingTo: &pipeline)
+        }
 
-    public func setExternalCollider(_ collider: VRMExternalSpringBoneCollider) {
-        pipeline.springBone.setExternalCollider(collider)
-    }
-
-    public func removeExternalCollider(id: String) {
-        pipeline.springBone.removeExternalCollider(id: id)
-    }
-
-    public func resetSpringBones() {
-        syncModelRootTransform()
-        pipeline.resetSpringBones()
-    }
-
-    // MARK: - Per-Frame Update
-
-    /// Advances VRMA animation & VRM simulation pipeline, then synchronizes transforms,
-    /// skeletal poses, blend shape weights, and expression material/UV overrides to RealityKit.
-    public func update(deltaTime: Float) {
-        syncModelRootTransform()
-        animationPlayer.update(deltaTime: deltaTime, applyingTo: &pipeline)
+        // 7. Advance VRM 1.0 update pipeline and synchronize to RealityKit
         let frame = pipeline.update(deltaTime: deltaTime)
         syncNodeTransforms()
         syncSkinnedPoses()
@@ -176,9 +147,9 @@ public final class VRMController {
 
     // MARK: - RealityKit Synchronization
 
-    private func syncModelRootTransform() {
-        let m = rootEntity.transformMatrix(relativeTo: nil)
-        pipeline.nodeGraph.modelRootTransform = VRMMatrix4x4(m).decomposedTransform()
+    private func syncModelRootTransform(for rootEntity: Entity) {
+        let matrix = rootEntity.transformMatrix(relativeTo: nil)
+        pipeline.nodeGraph.modelRootTransform = VRMMatrix4x4(matrix).decomposedTransform()
     }
 
     private func syncNodeTransforms() {
@@ -200,12 +171,12 @@ public final class VRMController {
 
             for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
                 let local = pipeline.nodeGraph.localTransforms[nodeIdx]
-                let t = Transform(
+                let transform = Transform(
                     scale: local.scale,
                     rotation: local.rotation.simdQuat,
                     translation: local.translation
                 )
-                pairs.append((binding.jointNames[jIdx], t))
+                pairs.append((binding.jointNames[jIdx], transform))
             }
 
             let pose = SkeletalPose(id: binding.skeletonID, joints: pairs)
@@ -239,7 +210,18 @@ public final class VRMController {
     }
 
     private func syncExpressionMaterialOverrides(_ eval: VRMExpressionEvaluation) {
-        guard !eval.materialColorOverrides.isEmpty || !eval.textureTransformOverrides.isEmpty else { return }
+        let hasOverrides = !eval.materialColorOverrides.isEmpty || !eval.textureTransformOverrides.isEmpty
+        if !hasOverrides {
+            guard hasActiveMaterialOverrides else { return }
+            for binding in materialBindings {
+                guard var modelComp = binding.entity.components[ModelComponent.self] else { continue }
+                modelComp.materials = binding.baseMaterials
+                binding.entity.components.set(modelComp)
+            }
+            hasActiveMaterialOverrides = false
+            return
+        }
+
         for binding in materialBindings {
             guard var modelComp = binding.entity.components[ModelComponent.self] else { continue }
             var updated = binding.baseMaterials
@@ -267,11 +249,13 @@ public final class VRMController {
             if changed {
                 modelComp.materials = updated
                 binding.entity.components.set(modelComp)
+                hasActiveMaterialOverrides = true
             }
         }
     }
 
-    private func applyFirstPersonVisibility() {
+    private func applyFirstPersonVisibility(for viewMode: VRMComponent.ViewMode) {
+        lastViewMode = viewMode
         for ann in document.firstPerson.meshAnnotations {
             guard let entity = nodeEntities[ann.node] else { continue }
             switch (viewMode, ann.type) {
@@ -283,9 +267,48 @@ public final class VRMController {
                 entity.isEnabled = true
             }
         }
-        // Auto-split head triangles are hidden in first-person VR view
         for headEntity in firstPersonHiddenEntities {
             headEntity.isEnabled = (viewMode != .firstPerson)
+        }
+    }
+}
+
+/// RealityKit `System` that steps every entity with a `VRMComponent` each frame
+/// in strict VRM 1.0 order: Humanoid -> Expressions -> LookAt -> NodeConstraints -> SpringBone.
+public final class VRMSystem: System {
+    private static let query = EntityQuery(where: .has(VRMComponent.self))
+
+    @MainActor
+    private static var isRegistered = false
+
+    public required init(scene: Scene) {}
+
+    /// Registers all VRM RealityKit components and `VRMSystem` once.
+    ///
+    /// Called automatically by `Entity.loadVRM(...)` when
+    /// `VRMConfiguration.registersSystemAutomatically` is `true`, or can be called
+    /// explicitly during app startup following standard RealityKit ECS conventions.
+    @MainActor
+    public static func registerAll() {
+        guard !isRegistered else { return }
+        VRMComponent.registerComponent()
+        VRMExpressionComponent.registerComponent()
+        VRMLookAtComponent.registerComponent()
+        VRMSpringBoneComponent.registerComponent()
+        VRMHumanoidPoseComponent.registerComponent()
+        VRMAnimationComponent.registerComponent()
+        VRMRuntimeComponent.registerComponent()
+        registerSystem()
+        isRegistered = true
+    }
+
+    public func update(context: SceneUpdateContext) {
+        let dt = Float(context.deltaTime)
+        for entity in context.entities(matching: Self.query, updatingSystemWhen: .rendering) {
+            guard let runtime = entity.components[VRMRuntimeComponent.self] else { continue }
+            MainActor.assumeIsolated {
+                runtime.state.update(entity: entity, deltaTime: dt)
+            }
         }
     }
 }

@@ -10,7 +10,7 @@ VRM 0.x / VRM 1.0 アバターを Apple の **RealityKit**（iOS 18+ / macOS 15+
 | --- | --- | --- |
 | **`VRMGLTF`** | GLB バイナリパーサー、glTF 2.0 JSON スキーマ、ストライド/正規化/Sparse Accessor 対応 `GLTFBufferReader` | `Foundation` のみ |
 | **`VRMCore`** | VRM 0.x / 1.0 スキーマ、統一 `VRMDocument`、VRM 0.x → 1.0 マイグレーションエンジン、座標系変換、Expression / LookAt / NodeConstraint / SpringBone ランタイム | `VRMGLTF` |
-| **`VRMRealityKit`** | `MeshResource`（GPU スキニング & BlendShapes）、MToon 1.0 Metal シェーダー、`VRMLoader`、`VRMController`、`VRMComponent` / `VRMSystem` | `VRMCore`, `RealityKit`, `Metal` |
+| **`VRMRealityKit`** | `Entity.loadVRM(...)`、`VRMConfiguration`、ECS `Component` 群（`VRMComponent` / `VRMExpressionComponent` / `VRMLookAtComponent` / `VRMSpringBoneComponent` / `VRMHumanoidPoseComponent` / `VRMAnimationComponent`）、`VRMSystem`、MToon 1.0 Metal シェーダー | `VRMCore`, `RealityKit`, `Metal` |
 
 ## VRM 互換性マトリクス
 
@@ -27,11 +27,11 @@ VRM 0.x / VRM 1.0 アバターを Apple の **RealityKit**（iOS 18+ / macOS 15+
 | Node Constraints | `VRMC_node_constraint`（`Roll` / `Aim` / `Rotation`、トポロジカルソート・循環参照検出） | — |
 | MToon | `VRMC_materials_mtoon`（Metal `CustomMaterial` サーフェスシェーダー + アウトラインジオメトリモディファイア） | `materialProperties`（`VRM/MToon` パラメータ変換） |
 
-> **visionOS でのマテリアル描画**: visionOS では `CustomMaterial` が提供されないため、デフォルトで `PhysicallyBasedMaterial` にフォールバックします。`VRMMaterialFactory` プロトコルを実装して `VRMLoadOptions.customMaterialFactory` に渡すことで、独自の `ShaderGraphMaterial` へ差し替え可能です。
+> **visionOS でのマテリアル描画**: visionOS では `CustomMaterial` が提供されないため、デフォルトで `PhysicallyBasedMaterial` にフォールバックします。`VRMMaterialProvider` プロトコルを実装して `VRMConfiguration.materialProvider` に渡すことで、独自の `ShaderGraphMaterial` へ差し替え可能です。
 
 ## 使い方
 
-### SwiftUI `RealityView` での読み込みと制御
+### SwiftUI `RealityView` での読み込みと ECS 制御
 
 ```swift
 import SwiftUI
@@ -39,25 +39,28 @@ import RealityKit
 import VRMRealityKit
 
 struct AvatarView: View {
-    @State private var vrmModel: VRMModel?
+    @State private var avatar: Entity?
 
     var body: some View {
         RealityView { content in
-            let url = Bundle.main.url(forResource: "Avatar", withExtension: "vrm")!
-            let model = try await VRMLoader.load(from: url)
-            content.add(model.entity)
-            vrmModel = model
+            let entity = try await Entity.loadVRM(named: "Avatar")
+            content.add(entity)
+            avatar = entity
 
-            // 表情・視線・風力などの制御
-            model.controller.setExpression(.happy, weight: 0.7)
-            model.controller.lookAtTarget = .worldPosition(SIMD3<Float>(0, 1.5, 2.0))
-            model.controller.springBoneConfiguration.externalForce = SIMD3<Float>(0.5, 0, 0)
+            // RealityKit ECS コンポーネント経由で表情・視線・風力などを制御
+            entity.vrmExpressions?[.happy] = 0.7
+            entity.vrmLookAt?.target = .worldPosition(SIMD3<Float>(0, 1.5, 2.0))
+            entity.vrmSpringBone?.externalForce = SIMD3<Float>(0.5, 0, 0)
         }
     }
 }
 ```
 
-`VRMLoader.load` はデフォルトで `VRMSystem` を自動登録するため、シーンに追加するだけで毎フレーム VRM 1.0 仕様の更新順序（**Humanoid → Expressions → LookAt → NodeConstraints → SpringBone**）に従って自動更新されます。
+`Entity.loadVRM(...)` はデフォルトで全 VRM コンポーネントと `VRMSystem` を自動登録するため、返された `Entity` をシーンに追加するだけで毎フレーム VRM 1.0 仕様の更新順序（**Humanoid → Expressions → LookAt → NodeConstraints → SpringBone**）に従って自動更新されます。アプリの初期化時に明示的に登録したい場合は `VRMSystem.registerAll()` を呼び出せます。
+
+### サンプルアプリ（`Example.swiftpm`）
+
+リポジトリ内の `Example.swiftpm` を Xcode（または Swift Playgrounds）で開くと、同梱の公式サンプルモデル **Seed-san**（VRM Public License 1.0 / VirtualCast, Inc.）を使って、表情・LookAt・SpringBone・ポーズ・マテリアル切替・任意の `.vrm` ファイル読み込みをすぐに試せます。
 
 ### テストの実行
 

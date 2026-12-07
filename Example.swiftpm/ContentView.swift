@@ -75,12 +75,12 @@ struct ContentView: View {
                 }
             }
             .overlay(alignment: .bottomLeading) {
-                if let model = viewModel.model {
+                if let vrm = viewModel.vrm {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(model.meta.name)
+                        Text(vrm.meta.name)
                             .font(.caption.bold())
-                        if !model.meta.authors.isEmpty {
-                            Text("by \(model.meta.authors.joined(separator: ", "))")
+                        if !vrm.meta.authors.isEmpty {
+                            Text("by \(vrm.meta.authors.joined(separator: ", "))")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -134,7 +134,7 @@ struct ContentView: View {
                 }
             }
             .task {
-                if viewModel.model == nil {
+                if viewModel.avatar == nil {
                     await viewModel.loadBundledSample()
                 }
             }
@@ -202,9 +202,8 @@ private struct ControlsSheetView: View {
                     }
 
                     Picker("View Mode", selection: $viewModel.viewMode) {
-                        ForEach(ViewModeOption.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
+                        Text("Third Person").tag(VRMComponent.ViewMode.thirdPerson)
+                        Text("First Person").tag(VRMComponent.ViewMode.firstPerson)
                     }
                     .pickerStyle(.segmented)
                 }
@@ -272,28 +271,27 @@ private struct ControlsSheetView: View {
                 }
 
                 Section("Rendering (Reloads Model)") {
-                    Picker("Material Strategy", selection: $viewModel.materialStrategy) {
-                        ForEach(MaterialStrategyOption.allCases) { option in
-                            Text(option.rawValue).tag(option)
-                        }
+                    Picker("Material Mode", selection: $viewModel.materialMode) {
+                        Text("Automatic (MToon)").tag(VRMConfiguration.MaterialMode.automatic)
+                        Text("Standard (PBR)").tag(VRMConfiguration.MaterialMode.standardOnly)
                     }
-                    Toggle("Enable MToon Outline", isOn: $viewModel.enableOutline)
+                    Toggle("Enable MToon Outline", isOn: $viewModel.isOutlineEnabled)
                     Button("Apply Rendering Options") {
                         Task { await viewModel.reloadWithCurrentOptions() }
                     }
                 }
 
-                if let model = viewModel.model {
+                if let vrm = viewModel.vrm {
                     Section("Model Info & License") {
-                        LabeledContent("Name", value: model.meta.name)
+                        LabeledContent("Name", value: vrm.meta.name)
                         LabeledContent("Format", value: viewModel.versionLabel)
-                        if !model.meta.authors.isEmpty {
-                            LabeledContent("Authors", value: model.meta.authors.joined(separator: ", "))
+                        if !vrm.meta.authors.isEmpty {
+                            LabeledContent("Authors", value: vrm.meta.authors.joined(separator: ", "))
                         }
-                        if let copyright = model.meta.copyrightInformation, !copyright.isEmpty {
+                        if let copyright = vrm.meta.copyrightInformation, !copyright.isEmpty {
                             LabeledContent("Copyright", value: copyright)
                         }
-                        if let licenseString = model.meta.licenseURL, let licenseURL = URL(string: licenseString) {
+                        if let licenseString = vrm.meta.licenseURL, let licenseURL = URL(string: licenseString) {
                             Link("License: \(licenseString)", destination: licenseURL)
                         }
                     }

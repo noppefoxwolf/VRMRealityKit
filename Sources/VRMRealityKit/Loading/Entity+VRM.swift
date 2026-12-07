@@ -4,98 +4,123 @@ import RealityKit
 import VRMCore
 import VRMGLTF
 
-/// Options configuring how `VRMLoader` builds materials, outlines, and physics for a VRM model.
-@MainActor
-public struct VRMLoadOptions {
-    public var materialStrategy: VRMMaterialStrategy
-    public var customMaterialFactory: (any VRMMaterialFactory)?
-    public var springBoneConfiguration: VRMSpringBoneConfiguration
-    public var initialViewMode: VRMViewMode
-    public var enableOutline: Bool
-    public var autoRegisterSystem: Bool
+/// Errors thrown while loading a VRM asset into RealityKit.
+public enum VRMLoadError: Error, LocalizedError, Sendable, Equatable {
+    case resourceNotFound(name: String)
 
-    public static var `default`: VRMLoadOptions {
-        VRMLoadOptions()
+    public var errorDescription: String? {
+        switch self {
+        case .resourceNotFound(let name):
+            return "VRM resource '\(name)' could not be found in the specified bundle."
+        }
+    }
+}
+
+/// Configuration controlling how `Entity.loadVRM(...)` builds materials, outlines, and ECS components.
+@MainActor
+public struct VRMConfiguration {
+    /// Strategy controlling how VRM materials are translated into RealityKit `Material`s.
+    public enum MaterialMode: Sendable, Equatable, Hashable, CaseIterable {
+        /// Uses MToon Metal `CustomMaterial` on iOS/macOS and falls back to PBR/Unlit on visionOS.
+        case automatic
+        /// Always uses standard RealityKit `PhysicallyBasedMaterial` / `UnlitMaterial`.
+        case standardOnly
+    }
+
+    public var materialMode: MaterialMode
+    public var materialProvider: (any VRMMaterialProvider)?
+    public var springBone: VRMSpringBoneConfiguration
+    public var viewMode: VRMComponent.ViewMode
+    public var isOutlineEnabled: Bool
+    public var registersSystemAutomatically: Bool
+
+    public static var `default`: VRMConfiguration {
+        VRMConfiguration()
     }
 
     public init(
-        materialStrategy: VRMMaterialStrategy = .automatic,
-        customMaterialFactory: (any VRMMaterialFactory)? = nil,
-        springBoneConfiguration: VRMSpringBoneConfiguration = VRMSpringBoneConfiguration(),
-        initialViewMode: VRMViewMode = .thirdPerson,
-        enableOutline: Bool = true,
-        autoRegisterSystem: Bool = true
+        materialMode: MaterialMode = .automatic,
+        materialProvider: (any VRMMaterialProvider)? = nil,
+        springBone: VRMSpringBoneConfiguration = VRMSpringBoneConfiguration(),
+        viewMode: VRMComponent.ViewMode = .thirdPerson,
+        isOutlineEnabled: Bool = true,
+        registersSystemAutomatically: Bool = true
     ) {
-        self.materialStrategy = materialStrategy
-        self.customMaterialFactory = customMaterialFactory
-        self.springBoneConfiguration = springBoneConfiguration
-        self.initialViewMode = initialViewMode
-        self.enableOutline = enableOutline
-        self.autoRegisterSystem = autoRegisterSystem
+        self.materialMode = materialMode
+        self.materialProvider = materialProvider
+        self.springBone = springBone
+        self.viewMode = viewMode
+        self.isOutlineEnabled = isOutlineEnabled
+        self.registersSystemAutomatically = registersSystemAutomatically
     }
 }
 
-/// Represents a loaded VRM avatar ready to be added to a RealityKit `Scene` or `RealityView`.
-@MainActor
-public struct VRMModel {
-    /// The root RealityKit `Entity` containing the VRM hierarchy and `VRMComponent`.
-    public let entity: Entity
-    /// High-level controller for expressions, LookAt, humanoid poses, VRMA animations, and SpringBones.
-    public let controller: VRMController
-    /// Normalized VRM 1.0 document (including metadata, humanoid map, and extensions).
-    public let document: VRMDocument
-
-    public var meta: VRMMeta { document.meta }
-    public var version: VRMVersion { document.version }
-}
-
-/// Entry point for loading `.vrm` files (both VRM 0.x and VRM 1.0) into RealityKit.
-public enum VRMLoader {
-    /// Loads a `.vrm` file from a local file URL asynchronously.
+public extension Entity {
+    /// Loads a `.vrm` file (VRM 0.x or VRM 1.0) from a local file URL into a RealityKit `Entity`
+    /// configured with `VRMComponent`, `VRMExpressionComponent`, `VRMLookAtComponent`,
+    /// `VRMSpringBoneComponent`, `VRMHumanoidPoseComponent`, and `VRMAnimationComponent`.
     @MainActor
-    public static func load(
-        from url: URL,
-        options: VRMLoadOptions = .default
-    ) async throws -> VRMModel {
+    static func loadVRM(
+        contentsOf url: URL,
+        configuration: VRMConfiguration = .default
+    ) async throws -> Entity {
         let data = try await Task.detached(priority: .userInitiated) {
             try Data(contentsOf: url)
         }.value
-        return try await load(data: data, options: options)
+        return try await loadVRM(data: data, configuration: configuration)
     }
 
-    /// Loads a `.vrm` binary payload asynchronously.
+    /// Loads a bundled `.vrm` resource by name into a RealityKit `Entity`.
+    ///
+    /// Accepts names with or without the `.vrm` extension (matching `Entity.load(named:in:)`).
     @MainActor
-    public static func load(
+    static func loadVRM(
+        named name: String,
+        in bundle: Bundle? = nil,
+        configuration: VRMConfiguration = .default
+    ) async throws -> Entity {
+        let targetBundle = bundle ?? .main
+        let baseName = name.hasSuffix(".vrm") ? String(name.dropLast(4)) : name
+        guard let url = targetBundle.url(forResource: baseName, withExtension: "vrm")
+            ?? targetBundle.url(forResource: name, withExtension: nil)
+        else {
+            throw VRMLoadError.resourceNotFound(name: name)
+        }
+        return try await loadVRM(contentsOf: url, configuration: configuration)
+    }
+
+    /// Loads a `.vrm` binary payload into a RealityKit `Entity`.
+    @MainActor
+    static func loadVRM(
         data: Data,
-        options: VRMLoadOptions = .default
-    ) async throws -> VRMModel {
+        configuration: VRMConfiguration = .default
+    ) async throws -> Entity {
         let document = try await Task.detached(priority: .userInitiated) {
             try VRMLoaderCore.load(data: data)
         }.value
-
-        return try buildModel(from: document, options: options)
+        return try loadVRM(document: document, configuration: configuration)
     }
 
-    /// Builds a RealityKit `VRMModel` from an already-parsed `VRMDocument`.
+    /// Builds a RealityKit `Entity` hierarchy and VRM ECS components from an already-parsed `VRMDocument`.
     @MainActor
-    public static func buildModel(
-        from document: VRMDocument,
-        options: VRMLoadOptions = .default
-    ) throws -> VRMModel {
-        if options.autoRegisterSystem {
-            VRMSystem.ensureRegistered()
+    static func loadVRM(
+        document: VRMDocument,
+        configuration: VRMConfiguration = .default
+    ) throws -> Entity {
+        if configuration.registersSystemAutomatically {
+            VRMSystem.registerAll()
         }
 
         let pipeline = try VRMUpdatePipeline(
             document: document,
-            springBoneConfiguration: options.springBoneConfiguration
+            springBoneConfiguration: configuration.springBone
         )
 
         let textureCache = VRMTextureCache(document: document)
-        let factory: any VRMMaterialFactory = options.customMaterialFactory
-            ?? VRMDefaultMaterialFactory(strategy: options.materialStrategy)
+        let provider: any VRMMaterialProvider = configuration.materialProvider
+            ?? VRMDefaultMaterialProvider(mode: configuration.materialMode)
         let builtMaterials = try document.materials.map {
-            try factory.makeMaterial(for: $0, textures: textureCache)
+            try provider.makeMaterial(for: $0, textures: textureCache)
         }
 
         let rootEntity = Entity()
@@ -119,7 +144,6 @@ public enum VRMLoader {
                 )
                 let modelEntity = ModelEntity(mesh: built.meshResource, materials: built.materials)
 
-                // Apply ModelSortGroupComponent from MToon renderQueueOffsetNumber
                 let gltfMesh = document.gltf.meshes[meshIdx]
                 let matIndices: [Int] = gltfMesh.primitives.map { $0.material ?? -1 }
                 if let maxOrder = matIndices.compactMap({ idx -> Int? in
@@ -157,7 +181,7 @@ public enum VRMLoader {
                     ))
                 }
 
-                if options.enableOutline, built.outlineMaterials.contains(where: { $0 != nil }) {
+                if configuration.isOutlineEnabled, built.outlineMaterials.contains(where: { $0 != nil }) {
                     let outlineMats: [any Material] = built.outlineMaterials.map {
                         $0 ?? UnlitMaterial(color: .clear)
                     }
@@ -190,9 +214,11 @@ public enum VRMLoader {
             }
         }
 
-        // Identify auto-annotated head descendant meshes for first-person hiding
         if let headNode = document.humanoid.nodeIndex(for: .head) {
-            let headDescendants = VRMFirstPersonSplitter.collectHeadDescendantNodes(headNode: headNode, graph: pipeline.nodeGraph)
+            let headDescendants = VRMFirstPersonSplitter.collectHeadDescendantNodes(
+                headNode: headNode,
+                graph: pipeline.nodeGraph
+            )
             for ann in document.firstPerson.meshAnnotations where ann.type == .auto {
                 if headDescendants.contains(ann.node), let ent = nodeEntities[ann.node] {
                     firstPersonHiddenEntities.append(ent)
@@ -200,20 +226,26 @@ public enum VRMLoader {
             }
         }
 
-        let controller = VRMController(
+        let runtimeState = VRMRuntimeState(
             document: document,
-            rootEntity: rootEntity,
             pipeline: pipeline,
             nodeEntities: nodeEntities,
             firstPersonHiddenEntities: firstPersonHiddenEntities,
             skinnedBindings: skinnedBindings,
             morphBindings: morphBindings,
             materialBindings: materialBindings,
-            initialViewMode: options.initialViewMode
+            initialViewMode: configuration.viewMode
         )
 
-        rootEntity.components.set(VRMComponent(controller: controller))
-        return VRMModel(entity: rootEntity, controller: controller, document: document)
+        rootEntity.components.set(VRMComponent(document: document, viewMode: configuration.viewMode))
+        rootEntity.components.set(VRMExpressionComponent())
+        rootEntity.components.set(VRMLookAtComponent())
+        rootEntity.components.set(VRMSpringBoneComponent(configuration: configuration.springBone))
+        rootEntity.components.set(VRMHumanoidPoseComponent())
+        rootEntity.components.set(VRMAnimationComponent())
+        rootEntity.components.set(VRMRuntimeComponent(state: runtimeState))
+
+        return rootEntity
     }
 }
 #endif
