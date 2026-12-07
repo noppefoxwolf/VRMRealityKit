@@ -184,9 +184,7 @@ final class VRMRuntimeState {
                 comp.poses[binding.skeletonID] = pose
                 binding.entity.components.set(comp)
             } else {
-                var poseSet = SkeletalPoseSet()
-                poseSet[binding.skeletonID] = pose
-                binding.entity.components.set(SkeletalPosesComponent(poses: poseSet))
+                binding.entity.components.set(SkeletalPosesComponent(poses: [pose]))
             }
         }
     }
