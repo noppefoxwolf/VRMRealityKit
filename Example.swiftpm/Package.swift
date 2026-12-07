@@ -1,0 +1,47 @@
+// swift-tools-version: 6.0
+
+import AppleProductTypes
+import PackageDescription
+
+let package = Package(
+    name: "VRMRealityKitExample",
+    platforms: [
+        .iOS("18.0"),
+    ],
+    products: [
+        .iOSApplication(
+            name: "VRMRealityKitExample",
+            targets: ["AppModule"],
+            bundleIdentifier: "dev.noppe.VRMRealityKitExample",
+            displayVersion: "1.0",
+            bundleVersion: "1",
+            appIcon: .placeholder(icon: .twoPeople),
+            accentColor: .presetColor(.indigo),
+            supportedDeviceFamilies: [
+                .pad,
+                .phone,
+            ],
+            supportedInterfaceOrientations: [
+                .portrait,
+                .landscapeRight,
+                .landscapeLeft,
+                .portraitUpsideDown(.when(deviceFamilies: [.pad])),
+            ]
+        ),
+    ],
+    dependencies: [
+        .package(name: "VRMRealityKit", path: ".."),
+    ],
+    targets: [
+        .executableTarget(
+            name: "AppModule",
+            dependencies: [
+                .product(name: "VRMRealityKit", package: "VRMRealityKit"),
+            ],
+            path: ".",
+            resources: [
+                .process("Resources"),
+            ]
+        ),
+    ]
+)
