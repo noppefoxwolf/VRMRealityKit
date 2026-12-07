@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run unit tests
+        run: swift test --enable-code-coverage
+
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests on macOS
+        run: swift test
+      - name: Build for iOS Simulator
+        run: xcodebuild build -scheme VRMRealityKit -destination 'generic/platform=iOS Simulator'
+      - name: Build for visionOS Simulator
+        run: xcodebuild build -scheme VRMRealityKit -destination 'generic/platform=visionOS Simulator'
