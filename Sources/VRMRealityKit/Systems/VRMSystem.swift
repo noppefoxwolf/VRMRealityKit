@@ -10,6 +10,7 @@ struct VRMSkinnedMeshBinding {
     let entity: ModelEntity
     let skeletonID: String
     let jointNodeIndices: [Int]
+    let jointParentIndices: [Int?]
     let jointNames: [String]
 }
 
@@ -170,11 +171,13 @@ final class VRMRuntimeState {
             pairs.reserveCapacity(binding.jointNodeIndices.count)
 
             for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
-                let local = pipeline.nodeGraph.localTransforms[nodeIdx]
+                let poseTransform = (binding.jointParentIndices[jIdx] == nil)
+                    ? pipeline.nodeGraph.modelMatrices[nodeIdx].decomposedTransform()
+                    : pipeline.nodeGraph.localTransforms[nodeIdx]
                 let transform = Transform(
-                    scale: local.scale,
-                    rotation: local.rotation.simdQuat,
-                    translation: local.translation
+                    scale: poseTransform.scale,
+                    rotation: poseTransform.rotation.simdQuat,
+                    translation: poseTransform.translation
                 )
                 pairs.append((binding.jointNames[jIdx], transform))
             }

@@ -8,6 +8,7 @@ public struct VRMNodeGraph: Sendable {
     public var localTransforms: [VRMTransform]
     public let parents: [Int?]
     public let children: [[Int]]
+    public private(set) var modelMatrices: [VRMMatrix4x4]
     public private(set) var worldMatrices: [VRMMatrix4x4]
     public private(set) var worldRotations: [VRMQuaternion]
     /// Model-root world transform (separating VRM Model Space from Scene World Space).
@@ -26,6 +27,7 @@ public struct VRMNodeGraph: Sendable {
         self.localTransforms = restTransforms
         self.parents = parents
         self.children = children
+        self.modelMatrices = Array(repeating: .identity, count: restTransforms.count)
         self.worldMatrices = Array(repeating: .identity, count: restTransforms.count)
         self.worldRotations = Array(repeating: .identity, count: restTransforms.count)
         self.topologicalOrder = Self.computeTopologicalOrder(count: restTransforms.count, parents: parents, children: children)
@@ -77,9 +79,11 @@ public struct VRMNodeGraph: Sendable {
             let local = localTransforms[idx]
             let localMat = VRMMatrix4x4(transform: local)
             if let parent = parents[idx] {
+                modelMatrices[idx] = modelMatrices[parent] * localMat
                 worldMatrices[idx] = worldMatrices[parent] * localMat
                 worldRotations[idx] = (worldRotations[parent] * local.rotation).normalized
             } else {
+                modelMatrices[idx] = localMat
                 worldMatrices[idx] = rootMatrix * localMat
                 worldRotations[idx] = (rootRot * local.rotation).normalized
             }

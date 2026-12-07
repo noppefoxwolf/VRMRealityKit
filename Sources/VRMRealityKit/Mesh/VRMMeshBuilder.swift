@@ -13,6 +13,7 @@ struct VRMBuiltMesh {
     let outlineMaterials: [(any Material)?]
     let skeletonID: String?
     let jointNodeIndices: [Int]
+    let jointParentIndices: [Int?]
     let morphTargetNames: [String]
 }
 
@@ -36,15 +37,17 @@ enum VRMMeshBuilder {
         var outlineMaterials: [(any Material)?] = []
         var skeletonID: String?
         var jointNodeIndices: [Int] = []
+        var jointParentIndices: [Int?] = []
 
         // Build Skeleton if this node is skinned
         if let skinIdx = skinIndex, skinIdx >= 0, skinIdx < document.gltf.skins.count {
             let skin = document.gltf.skins[skinIdx]
             let skelID = "vrm_skeleton_\(skinIdx)"
-            let skeleton = try buildSkeleton(id: skelID, skin: skin, document: document, reader: reader)
+            let (skeleton, parentIndices) = try buildSkeleton(id: skelID, skin: skin, document: document, reader: reader)
             contents.skeletons = MeshSkeletonCollection([skeleton])
             skeletonID = skelID
             jointNodeIndices = skin.joints
+            jointParentIndices = parentIndices
         }
 
         // Collect morph target names
@@ -163,6 +166,7 @@ enum VRMMeshBuilder {
             outlineMaterials: outlineMaterials,
             skeletonID: skeletonID,
             jointNodeIndices: jointNodeIndices,
+            jointParentIndices: jointParentIndices,
             morphTargetNames: morphTargetNames
         )
     }
@@ -172,7 +176,7 @@ enum VRMMeshBuilder {
         skin: GLTFSkin,
         document: VRMDocument,
         reader: GLTFBufferReader
-    ) throws -> MeshResource.Skeleton {
+    ) throws -> (MeshResource.Skeleton, [Int?]) {
         let jointCount = skin.joints.count
         let graph = VRMNodeGraph(document: document)
 
@@ -193,13 +197,17 @@ enum VRMMeshBuilder {
             let nodeName = document.gltf.nodes[nodeIdx].name ?? "joint_\(jIdx)"
             jointNames.append("\(nodeName)_\(nodeIdx)")
 
-            if let parentNode = graph.parents[nodeIdx], let parentJoint = nodeToJoint[parentNode] {
-                parentIndices.append(parentJoint)
+            let parentJoint: Int?
+            if let parentNode = graph.parents[nodeIdx], let pj = nodeToJoint[parentNode] {
+                parentJoint = pj
             } else {
-                parentIndices.append(nil)
+                parentJoint = nil
             }
+            parentIndices.append(parentJoint)
 
-            let rest = graph.restTransforms[nodeIdx]
+            let rest = (parentJoint == nil)
+                ? graph.modelMatrices[nodeIdx].decomposedTransform()
+                : graph.restTransforms[nodeIdx]
             restTransforms.append(Transform(
                 scale: rest.scale,
                 rotation: rest.rotation.simdQuat,
@@ -232,7 +240,7 @@ enum VRMMeshBuilder {
             ))
         }
 
-        return MeshResource.Skeleton(id: id, joints: joints)
+        return (MeshResource.Skeleton(id: id, joints: joints), parentIndices)
     }
 }
 #endif

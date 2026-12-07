@@ -158,15 +158,17 @@ public extension Entity {
                     baseMaterials: built.materials
                 ))
 
+                let jointNames: [String] = built.jointNodeIndices.enumerated().map { jIdx, nIdx in
+                    let base = document.gltf.nodes[nIdx].name ?? "joint_\(jIdx)"
+                    return "\(base)_\(nIdx)"
+                }
+
                 if let skelID = built.skeletonID {
-                    let jointNames = built.jointNodeIndices.enumerated().map { jIdx, nIdx in
-                        let base = document.gltf.nodes[nIdx].name ?? "joint_\(jIdx)"
-                        return "\(base)_\(nIdx)"
-                    }
                     skinnedBindings.append(VRMSkinnedMeshBinding(
                         entity: modelEntity,
                         skeletonID: skelID,
                         jointNodeIndices: built.jointNodeIndices,
+                        jointParentIndices: built.jointParentIndices,
                         jointNames: jointNames
                     ))
                 }
@@ -182,11 +184,33 @@ public extension Entity {
                 }
 
                 if configuration.isOutlineEnabled, built.outlineMaterials.contains(where: { $0 != nil }) {
+                    var hiddenMaterial = UnlitMaterial(color: .clear)
+                    hiddenMaterial.blending = .transparent(opacity: .init(floatLiteral: 0.0))
+                    hiddenMaterial.writesDepth = false
                     let outlineMats: [any Material] = built.outlineMaterials.map {
-                        $0 ?? UnlitMaterial(color: .clear)
+                        $0 ?? hiddenMaterial
                     }
                     let outlineEntity = ModelEntity(mesh: built.meshResource, materials: outlineMats)
                     outlineEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")_outline"
+                    outlineEntity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    if let skelID = built.skeletonID {
+                        skinnedBindings.append(VRMSkinnedMeshBinding(
+                            entity: outlineEntity,
+                            skeletonID: skelID,
+                            jointNodeIndices: built.jointNodeIndices,
+                            jointParentIndices: built.jointParentIndices,
+                            jointNames: jointNames
+                        ))
+                    }
+                    if !built.morphTargetNames.isEmpty {
+                        let mapping = BlendShapeWeightsMapping(meshResource: built.meshResource)
+                        outlineEntity.components.set(BlendShapeWeightsComponent(weightsMapping: mapping))
+                        morphBindings.append(VRMMorphMeshBinding(
+                            nodeIndex: nodeIdx,
+                            entity: outlineEntity,
+                            morphTargetNames: built.morphTargetNames
+                        ))
+                    }
                     modelEntity.addChild(outlineEntity)
                 }
 
