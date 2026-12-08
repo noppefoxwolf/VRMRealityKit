@@ -58,6 +58,7 @@ struct VRMPredecodedTextureAssets: @unchecked Sendable {
 public final class VRMTextureCache {
     private let document: VRMDocument
     private let reader: GLTFBufferReader
+    public let maxTextureSize: Int?
     private var cache: [String: TextureResource] = [:]
     private var solidCache: [String: TextureResource] = [:]
     #if canImport(CoreGraphics)
@@ -65,14 +66,20 @@ public final class VRMTextureCache {
     #endif
     private var greenChannelCache: [Int: VRMGreenChannelMap] = [:]
 
-    public init(document: VRMDocument) {
+    public init(document: VRMDocument, maxTextureSize: Int? = nil) {
         self.document = document
         self.reader = document.bufferReader
+        self.maxTextureSize = maxTextureSize
     }
 
-    internal init(document: VRMDocument, predecoded: VRMPredecodedTextureAssets) {
+    internal init(
+        document: VRMDocument,
+        maxTextureSize: Int? = nil,
+        predecoded: VRMPredecodedTextureAssets
+    ) {
         self.document = document
         self.reader = document.bufferReader
+        self.maxTextureSize = maxTextureSize
         #if canImport(CoreGraphics)
         self.predecodedCGImages = predecoded.cgImages
         #endif
@@ -92,7 +99,7 @@ public final class VRMTextureCache {
             return cached
         }
         guard let (data, _) = try? reader.readImageData(imageIndex: imageIdx),
-              let decoded = Self.decodeCGImage(from: data) else {
+              let decoded = Self.decodeCGImage(from: data, maxTextureSize: maxTextureSize) else {
             return nil
         }
         predecodedCGImages[imageIdx] = decoded
@@ -104,6 +111,7 @@ public final class VRMTextureCache {
     /// with bounded concurrency so async VRM loads do not stall the main thread or spike memory.
     nonisolated static func predecodeAssets(
         for document: VRMDocument,
+        maxTextureSize: Int? = nil,
         maxConcurrent: Int = 4
     ) async throws -> VRMPredecodedTextureAssets {
         let imageCount = document.gltf.images.count
@@ -158,7 +166,11 @@ public final class VRMTextureCache {
                         #endif
                     }
                     #if canImport(CoreGraphics)
-                    let cgImage = Self.decodeCGImage(from: data, shouldCacheImmediately: true)
+                    let cgImage = Self.decodeCGImage(
+                        from: data,
+                        maxTextureSize: maxTextureSize,
+                        shouldCacheImmediately: true
+                    )
                     var gMap: VRMGreenChannelMap?
                     if maskIndices.contains(imgIdx), let cgImage,
                        let rgba = Self.renderRGBA8(cgImage: cgImage, width: cgImage.width, height: cgImage.height) {
@@ -613,10 +625,27 @@ public final class VRMTextureCache {
 
     nonisolated private static func decodeCGImage(
         from data: Data,
+        maxTextureSize: Int? = nil,
         shouldCacheImmediately: Bool = false
     ) -> CGImage? {
         #if canImport(ImageIO)
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        if let maxTextureSize, maxTextureSize > 0,
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+           let pixelHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+           max(pixelWidth, pixelHeight) > maxTextureSize {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxTextureSize,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: shouldCacheImmediately,
+                kCGImageSourceShouldCache: shouldCacheImmediately,
+            ]
+            if let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return thumbnail
+            }
+        }
         if shouldCacheImmediately {
             let options: [CFString: Any] = [
                 kCGImageSourceShouldCacheImmediately: true,
