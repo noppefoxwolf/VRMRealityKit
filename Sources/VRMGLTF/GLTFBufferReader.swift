@@ -94,7 +94,7 @@ public struct GLTFBufferReader: Sendable {
             }
             return result
         default:
-            throw .typeMismatch(expected: "VEC3 or VEC4", actual: accessor.type.rawValue)
+            throw .unexpectedAccessorType(expected: .vec4, actual: accessor.type)
         }
     }
 
