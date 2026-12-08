@@ -113,8 +113,9 @@ enum VRMMeshBuilder {
                 rawIndices = (0..<UInt32(positions.count)).map { $0 }
             }
 
-            var indices = Self.triangulate(indices: rawIndices, mode: prim.mode)
-            guard !indices.isEmpty else { continue }
+            let preInvertIndices = Self.triangulate(indices: rawIndices, mode: prim.mode)
+            guard !preInvertIndices.isEmpty else { continue }
+            var indices = preInvertIndices
             if invertWinding {
                 for t in stride(from: 0, to: indices.count - 2, by: 3) {
                     indices.swapAt(t + 1, t + 2)
@@ -122,14 +123,29 @@ enum VRMMeshBuilder {
             }
 
             var normals: [SIMD3<Float>]
-            if let normAccessor = prim.attributes["NORMAL"] {
-                var rawNormals = try reader.readVec3(accessorIndex: normAccessor)
+            if let normAccessor = prim.attributes["NORMAL"],
+               var rawNormals = try? reader.readVec3(accessorIndex: normAccessor),
+               rawNormals.count == positions.count {
                 if convertVRM0 {
                     rawNormals = rawNormals.map { VRMCoordinateConverter.convertVRM0VectorToVRM1($0) }
                 }
-                normals = rawNormals
+                let needsSanitize = rawNormals.contains { n in
+                    !n.x.isFinite || !n.y.isFinite || !n.z.isFinite || vrmLengthSquared(n) <= 1e-12
+                }
+                if needsSanitize {
+                    let fallbackNormals = Self.computeVertexNormals(positions: positions, indices: preInvertIndices)
+                    normals = (0..<rawNormals.count).map { v in
+                        let n = rawNormals[v]
+                        if n.x.isFinite && n.y.isFinite && n.z.isFinite && vrmLengthSquared(n) > 1e-12 {
+                            return vrmNormalize(n, fallback: fallbackNormals[v])
+                        }
+                        return fallbackNormals[v]
+                    }
+                } else {
+                    normals = rawNormals.map { vrmNormalize($0, fallback: SIMD3<Float>(0, 1, 0)) }
+                }
             } else {
-                normals = Self.computeVertexNormals(positions: positions, indices: indices)
+                normals = Self.computeVertexNormals(positions: positions, indices: preInvertIndices)
             }
 
             var uvs: [SIMD2<Float>]?
@@ -163,9 +179,11 @@ enum VRMMeshBuilder {
                         t3 = VRMCoordinateConverter.convertVRM0VectorToVRM1(t3)
                     }
                     let n = normals[v]
-                    let tNorm = vrmNormalize(t3, fallback: SIMD3<Float>(1, 0, 0))
-                    let bNorm = vrmNormalize(vrmCross(n, tNorm) * (-rawTangents[v].w), fallback: SIMD3<Float>(0, 1, 0))
-                    tArr.append(tNorm)
+                    let fallbackT = Self.orthogonalTangentFallback(for: n)
+                    let orthoT = vrmNormalize(t3 - n * vrmDot(n, t3), fallback: fallbackT)
+                    let sign: Float = rawTangents[v].w < 0 ? 1.0 : -1.0
+                    let bNorm = vrmNormalize(vrmCross(n, orthoT) * sign, fallback: vrmNormalize(vrmCross(n, fallbackT)))
+                    tArr.append(orthoT)
                     bArr.append(bNorm)
                 }
                 tangents = tArr
@@ -294,13 +312,30 @@ enum VRMMeshBuilder {
                 else {
                     return nil
                 }
+                let sampler: GLTFSampler? = {
+                    guard maskTexIdx >= 0, maskTexIdx < document.gltf.textures.count,
+                          let sIdx = document.gltf.textures[maskTexIdx].sampler,
+                          sIdx >= 0, sIdx < document.gltf.samplers.count
+                    else { return nil }
+                    return document.gltf.samplers[sIdx]
+                }()
+                let wrapS = sampler?.wrapS ?? 10497
+                let wrapT = sampler?.wrapT ?? 10497
+                let cosR = cos(mtoon.textureRotation)
+                let sinR = sin(mtoon.textureRotation)
                 var out = [Float](repeating: 1.0, count: positions.count)
                 for v in 0..<positions.count {
-                    // Convert RealityKit bottom-left UV back to glTF top-left image UV
-                    let u = uvs[v].x - floor(uvs[v].x)
-                    let gltfV = (1.0 - uvs[v].y) - floor(1.0 - uvs[v].y)
-                    let px = min(max(Int(u * Float(gMap.width)), 0), gMap.width - 1)
-                    let py = min(max(Int(gltfV * Float(gMap.height)), 0), gMap.height - 1)
+                    // Convert RealityKit bottom-left UV back to glTF top-left image UV and apply KHR_texture_transform
+                    let rawU = uvs[v].x
+                    let rawV = 1.0 - uvs[v].y
+                    let su = rawU * mtoon.textureScale.x
+                    let sv = rawV * mtoon.textureScale.y
+                    let tu = su * cosR - sv * sinR + mtoon.textureOffset.x
+                    let tv = su * sinR + sv * cosR + mtoon.textureOffset.y
+                    let u = Self.wrapUV(tu, mode: wrapS)
+                    let gltfV = Self.wrapUV(tv, mode: wrapT)
+                    let px = min(max(Int((u * Float(max(gMap.width - 1, 0))).rounded()), 0), gMap.width - 1)
+                    let py = min(max(Int((gltfV * Float(max(gMap.height - 1, 0))).rounded()), 0), gMap.height - 1)
                     out[v] = gMap.values[py * gMap.width + px]
                 }
                 return out
@@ -529,13 +564,36 @@ enum VRMMeshBuilder {
         for v in 0..<positions.count {
             let n = normals[v]
             let t = tan1[v]
-            let orthoT = vrmNormalize(t - n * vrmDot(n, t), fallback: SIMD3<Float>(1, 0, 0))
+            let fallbackT = Self.orthogonalTangentFallback(for: n)
+            let orthoT = vrmNormalize(t - n * vrmDot(n, t), fallback: fallbackT)
             let handedness: Float = vrmDot(vrmCross(n, orthoT), tan2[v]) < 0 ? -1.0 : 1.0
-            let b = vrmNormalize(vrmCross(n, orthoT) * handedness, fallback: SIMD3<Float>(0, 1, 0))
+            let b = vrmNormalize(vrmCross(n, orthoT) * handedness, fallback: vrmNormalize(vrmCross(n, fallbackT)))
             tangents.append(orthoT)
             bitangents.append(b)
         }
         return (tangents, bitangents)
+    }
+
+    private static func orthogonalTangentFallback(for n: SIMD3<Float>) -> SIMD3<Float> {
+        let axis = abs(n.x) < 0.9 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0)
+        return vrmNormalize(vrmCross(axis, n), fallback: SIMD3<Float>(1, 0, 0))
+    }
+
+    private static func wrapUV(_ c: Float, mode: Int) -> Float {
+        switch mode {
+        case 33071: // CLAMP_TO_EDGE
+            return min(max(c, 0.0), 1.0)
+        case 33648: // MIRRORED_REPEAT
+            let tile = floor(c)
+            let frac = c - tile
+            let isOdd = Int(tile) & 1 != 0
+            return isOdd ? (1.0 - frac) : frac
+        default: // REPEAT
+            if c >= 0.0 && c <= 1.0 {
+                return c
+            }
+            return c - floor(c)
+        }
     }
 
     private struct BuiltSkeleton {
