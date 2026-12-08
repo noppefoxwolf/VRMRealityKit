@@ -141,7 +141,7 @@ public extension Entity {
 
         let rootEntity = Entity()
         rootEntity.name = document.meta.name
-        let sortGroup = ModelSortGroup(depthPass: .prePass)
+        let sortGroup = ModelSortGroup(depthPass: .none)
 
         let headDescendantNodes: Set<Int>
         if let headNode = document.humanoid.nodeIndex(for: .head) {

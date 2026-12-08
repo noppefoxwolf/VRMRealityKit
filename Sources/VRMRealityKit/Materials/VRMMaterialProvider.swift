@@ -987,31 +987,35 @@ enum VRMMaterialRuntimeUpdater {
         func toByte(_ v: Float) -> UInt8 {
             UInt8(min(max(v, 0.0), 1.0) * 255.0)
         }
-        let bytes: [UInt8] = [
+        let scalars: [UInt8] = [
             toByte(dir.x * 0.5 + 0.5),
             toByte(dir.y * 0.5 + 0.5),
             toByte(dir.z * 0.5 + 0.5),
-            255,
             toByte(color.x * 0.5),
             toByte(color.y * 0.5),
             toByte(color.z * 0.5),
-            255,
             toByte(uvScale.x * 0.25),
             toByte(uvScale.y * 0.25),
             toByte(uvOffset.x * 0.5 + 0.5),
-            255,
             toByte(uvOffset.y * 0.5 + 0.5),
             toByte(baseAlpha),
             isOpaque ? 255 : 0,
-            255,
         ]
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(scalars.count * 4)
+        for v in scalars {
+            bytes.append(v)
+            bytes.append(v)
+            bytes.append(v)
+            bytes.append(255)
+        }
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
               let cgImage = CGImage(
-                  width: 4,
+                  width: scalars.count,
                   height: 1,
                   bitsPerComponent: 8,
                   bitsPerPixel: 32,
-                  bytesPerRow: 16,
+                  bytesPerRow: scalars.count * 4,
                   space: CGColorSpaceCreateDeviceRGB(),
                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                   provider: provider,

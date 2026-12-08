@@ -59,11 +59,13 @@ inline float2 mtoonMatcapUV(float3 normal, float3 viewDir) {
 /// - `specular`: MatCap texture (or 1x1 black when disabled)
 /// - `roughness`: Rim multiply / parametric rim color texture (or 1x1 black when disabled)
 /// - `ambient_occlusion`: packed aux texture (`G - R` = signed `shadingShiftTexture.R * scale`, `B` = UV animation mask)
-/// - `metallic` texture (4x1 raw RGBA):
-///   - pixel 0 (`0.125`): key light direction (`L * 0.5 + 0.5`)
-///   - pixel 1 (`0.375`): key light linear RGB (`color * 0.5`)
-///   - pixel 2 (`0.625`): `R = uvScale.x / 4`, `G = uvScale.y / 4`, `B = uvOffset.x * 0.5 + 0.5`
-///   - pixel 3 (`0.875`): `R = uvOffset.y * 0.5 + 0.5`, `G = baseColorFactor.a`, `B = isOpaque ? 1 : 0`
+/// - `metallic` texture (12x1 raw, single-channel-safe grayscale):
+///   - pixels 0..2: key light direction (`L * 0.5 + 0.5`)
+///   - pixels 3..5: key light linear RGB (`color * 0.5`)
+///   - pixels 6..7: `uvScale / 4`
+///   - pixels 8..9: `uvOffset * 0.5 + 0.5`
+///   - pixel 10: `baseColorFactor.a`
+///   - pixel 11: `isOpaque ? 1 : 0`
 ///
 /// Scalar / vector parameter bindings:
 /// - `custom.value`: `(shadingShiftFactor, shadingToonyFactor, parametricRimFresnelPowerFactor, alphaCutoff)`
@@ -79,19 +81,26 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     constexpr sampler clampSampler(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
     constexpr sampler nearestClamp(coord::normalized, address::clamp_to_edge, filter::nearest);
 
-    // Decode 4x1 control texture (key light + KHR_texture_transform / Expression UV + baseAlpha + opaque flag)
-    half4 ctrl0 = params.textures().metallic().sample(nearestClamp, float2(0.125f, 0.5f));
-    half4 ctrl1 = params.textures().metallic().sample(nearestClamp, float2(0.375f, 0.5f));
-    half4 ctrl2 = params.textures().metallic().sample(nearestClamp, float2(0.625f, 0.5f));
-    half4 ctrl3 = params.textures().metallic().sample(nearestClamp, float2(0.875f, 0.5f));
+    // Decode 12x1 single-channel-safe control texture (key light + UV transform + baseAlpha + opaque flag)
+    auto ctrlTex = params.textures().metallic();
+    float ctrlLx   = float(ctrlTex.sample(nearestClamp, float2( 0.5f / 12.0f, 0.5f)).r);
+    float ctrlLy   = float(ctrlTex.sample(nearestClamp, float2( 1.5f / 12.0f, 0.5f)).r);
+    float ctrlLz   = float(ctrlTex.sample(nearestClamp, float2( 2.5f / 12.0f, 0.5f)).r);
+    float ctrlCr   = float(ctrlTex.sample(nearestClamp, float2( 3.5f / 12.0f, 0.5f)).r);
+    float ctrlCg   = float(ctrlTex.sample(nearestClamp, float2( 4.5f / 12.0f, 0.5f)).r);
+    float ctrlCb   = float(ctrlTex.sample(nearestClamp, float2( 5.5f / 12.0f, 0.5f)).r);
+    float ctrlSx   = float(ctrlTex.sample(nearestClamp, float2( 6.5f / 12.0f, 0.5f)).r);
+    float ctrlSy   = float(ctrlTex.sample(nearestClamp, float2( 7.5f / 12.0f, 0.5f)).r);
+    float ctrlOx   = float(ctrlTex.sample(nearestClamp, float2( 8.5f / 12.0f, 0.5f)).r);
+    float ctrlOy   = float(ctrlTex.sample(nearestClamp, float2( 9.5f / 12.0f, 0.5f)).r);
+    float baseAlpha = float(ctrlTex.sample(nearestClamp, float2(10.5f / 12.0f, 0.5f)).r);
+    bool isOpaque   = float(ctrlTex.sample(nearestClamp, float2(11.5f / 12.0f, 0.5f)).r) > 0.5f;
 
-    float2 uvScale = float2(float(ctrl2.r) * 4.0f, float(ctrl2.g) * 4.0f);
+    float2 uvScale = float2(ctrlSx * 4.0f, ctrlSy * 4.0f);
     if (uvScale.x < 1e-4f && uvScale.y < 1e-4f) {
         uvScale = float2(1.0f, 1.0f);
     }
-    float2 uvOffset = float2(float(ctrl2.b) * 2.0f - 1.0f, float(ctrl3.r) * 2.0f - 1.0f);
-    float baseAlpha = float(ctrl3.g);
-    bool isOpaque = float(ctrl3.b) > 0.5f;
+    float2 uvOffset = float2(ctrlOx * 2.0f - 1.0f, ctrlOy * 2.0f - 1.0f);
 
     float2 rawUV = params.geometry().uv0();
     float2 gltfUV = float2(rawUV.x, 1.0f - rawUV.y);
@@ -150,9 +159,9 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     }
 
     // 3. Toon Shading Ramp + Dynamic Key Light + GI Equalization
-    float3 rawL = float3(ctrl0.rgb) * 2.0f - 1.0f;
+    float3 rawL = float3(ctrlLx, ctrlLy, ctrlLz) * 2.0f - 1.0f;
     float3 L = (length(rawL) > 0.001f) ? normalize(rawL) : normalize(float3(0.45f, 0.75f, 0.50f));
-    float3 lightColor = float3(ctrl1.rgb) * 2.0f;
+    float3 lightColor = float3(ctrlCr, ctrlCg, ctrlCb) * 2.0f;
 
     float ndotl = dot(N, L);
     float giEq = clamp(float(params.material_constants().roughness_scale()), 0.0f, 1.0f);
