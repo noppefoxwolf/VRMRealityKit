@@ -10,7 +10,12 @@ import VRMGLTF
 struct VRMBuiltMesh {
     let meshResource: MeshResource
     let materials: [any Material]
-    let outlineMaterials: [(any Material)?]
+    /// Exact glTF material index corresponding 1:1 to `materials` (or `-1` for default material).
+    let materialIndices: [Int]
+    let renderOrderOffsets: [Int]
+    /// Dedicated outline-only `MeshResource` & materials containing only primitives where outline is enabled.
+    let outlineMeshResource: MeshResource?
+    let outlineMaterials: [any Material]
     let skeletonID: String?
     let jointNodeIndices: [Int]
     let jointParentIndices: [Int?]
@@ -34,7 +39,13 @@ enum VRMMeshBuilder {
         var contents = MeshResource.Contents()
         var parts: [MeshResource.Part] = []
         var surfaceMaterials: [any Material] = []
-        var outlineMaterials: [(any Material)?] = []
+        var materialIndices: [Int] = []
+        var renderOrderOffsets: [Int] = []
+
+        var outlineParts: [MeshResource.Part] = []
+        var outlineMaterials: [any Material] = []
+
+        var skeleton: MeshResource.Skeleton?
         var skeletonID: String?
         var jointNodeIndices: [Int] = []
         var jointParentIndices: [Int?] = []
@@ -43,8 +54,9 @@ enum VRMMeshBuilder {
         if let skinIdx = skinIndex, skinIdx >= 0, skinIdx < document.gltf.skins.count {
             let skin = document.gltf.skins[skinIdx]
             let skelID = "vrm_skeleton_\(skinIdx)"
-            let (skeleton, parentIndices) = try buildSkeleton(id: skelID, skin: skin, document: document, reader: reader)
-            contents.skeletons = MeshSkeletonCollection([skeleton])
+            let (builtSkel, parentIndices) = try buildSkeleton(id: skelID, skin: skin, document: document, reader: reader)
+            skeleton = builtSkel
+            contents.skeletons = MeshSkeletonCollection([builtSkel])
             skeletonID = skelID
             jointNodeIndices = skin.joints
             jointParentIndices = parentIndices
@@ -60,7 +72,7 @@ enum VRMMeshBuilder {
         }
 
         for (primIndex, prim) in gltfMesh.primitives.enumerated() {
-            guard prim.mode == .triangles,
+            guard prim.mode == .triangles || prim.mode == .triangleStrip || prim.mode == .triangleFan,
                   let posAccessor = prim.attributes["POSITION"] else {
                 continue
             }
@@ -70,13 +82,25 @@ enum VRMMeshBuilder {
                 positions = positions.map { VRMCoordinateConverter.convertVRM0PositionToVRM1($0) }
             }
 
-            var normals: [SIMD3<Float>]?
+            let rawIndices: [UInt32]
+            if let idxAccessor = prim.indices {
+                rawIndices = try reader.readIndices(accessorIndex: idxAccessor)
+            } else {
+                rawIndices = (0..<UInt32(positions.count)).map { $0 }
+            }
+
+            let indices = Self.triangulate(indices: rawIndices, mode: prim.mode)
+            guard !indices.isEmpty else { continue }
+
+            var normals: [SIMD3<Float>]
             if let normAccessor = prim.attributes["NORMAL"] {
                 var rawNormals = try reader.readVec3(accessorIndex: normAccessor)
                 if convertVRM0 {
                     rawNormals = rawNormals.map { VRMCoordinateConverter.convertVRM0VectorToVRM1($0) }
                 }
                 normals = rawNormals
+            } else {
+                normals = Self.computeVertexNormals(positions: positions, indices: indices)
             }
 
             var uvs: [SIMD2<Float>]?
@@ -87,46 +111,107 @@ enum VRMMeshBuilder {
                 }
             }
 
-            let indices: [UInt32]
-            if let idxAccessor = prim.indices {
-                indices = try reader.readIndices(accessorIndex: idxAccessor)
-            } else {
-                indices = (0..<UInt32(positions.count)).map { $0 }
+            var uvs1: [SIMD2<Float>]?
+            if let uv1Accessor = prim.attributes["TEXCOORD_1"] {
+                uvs1 = try reader.readVec2(accessorIndex: uv1Accessor).map {
+                    SIMD2<Float>($0.x, 1.0 - $0.y)
+                }
+            }
+
+            // Tangents & bitangents (import TANGENT or generate from UVs + normals for normal mapping)
+            var tangents: [SIMD3<Float>]?
+            var bitangents: [SIMD3<Float>]?
+            if let tanAcc = prim.attributes["TANGENT"],
+               let rawTangents = try? reader.readVec4(accessorIndex: tanAcc),
+               rawTangents.count == positions.count {
+                var tArr: [SIMD3<Float>] = []
+                var bArr: [SIMD3<Float>] = []
+                tArr.reserveCapacity(positions.count)
+                bArr.reserveCapacity(positions.count)
+                for v in 0..<positions.count {
+                    var t3 = SIMD3<Float>(rawTangents[v].x, rawTangents[v].y, rawTangents[v].z)
+                    if convertVRM0 {
+                        t3 = VRMCoordinateConverter.convertVRM0VectorToVRM1(t3)
+                    }
+                    let n = normals[v]
+                    let tNorm = vrmNormalize(t3, fallback: SIMD3<Float>(1, 0, 0))
+                    let bNorm = vrmNormalize(vrmCross(n, tNorm) * rawTangents[v].w, fallback: SIMD3<Float>(0, 1, 0))
+                    tArr.append(tNorm)
+                    bArr.append(bNorm)
+                }
+                tangents = tArr
+                bitangents = bArr
+            } else if let uvs, uvs.count == positions.count {
+                let computed = Self.computeTangents(positions: positions, normals: normals, uvs: uvs, indices: indices)
+                tangents = computed.tangents
+                bitangents = computed.bitangents
             }
 
             var part = MeshResource.Part(id: "prim_\(meshIndex)_\(primIndex)", materialIndex: surfaceMaterials.count)
             part.positions = MeshBuffers.Positions(positions)
-            if let normals {
-                part.normals = MeshBuffers.Normals(normals)
-            }
+            part.normals = MeshBuffers.Normals(normals)
             if let uvs {
                 part.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
             }
+            if let uvs1 {
+                part.textureCoordinates1 = MeshBuffers.TextureCoordinates(uvs1)
+            }
+            if let tangents {
+                part.tangents = MeshBuffers.Tangents(tangents)
+            }
+            if let bitangents {
+                part.bitangents = MeshBuffers.Tangents(bitangents)
+            }
             part.triangleIndices = MeshBuffers.TriangleIndices(indices)
 
-            // Skinning joint influences (up to 4 influences per vertex)
+            // Skinning joint influences (4 or 8 influences per vertex when JOINTS_1/WEIGHTS_1 exist)
             if skeletonID != nil,
                let jointsAcc = prim.attributes["JOINTS_0"],
                let weightsAcc = prim.attributes["WEIGHTS_0"] {
-                let jointIndices = try reader.readJointIndices(accessorIndex: jointsAcc)
-                let jointWeights = try reader.readVec4(accessorIndex: weightsAcc)
+                let jointIndices0 = try reader.readJointIndices(accessorIndex: jointsAcc)
+                let jointWeights0 = try reader.readVec4(accessorIndex: weightsAcc)
+
+                let hasSecondSet = prim.attributes["JOINTS_1"] != nil && prim.attributes["WEIGHTS_1"] != nil
+                let jointIndices1: [SIMD4<UInt32>]? = hasSecondSet
+                    ? (try? reader.readJointIndices(accessorIndex: prim.attributes["JOINTS_1"]!))
+                    : nil
+                let jointWeights1: [SIMD4<Float>]? = hasSecondSet
+                    ? (try? reader.readVec4(accessorIndex: prim.attributes["WEIGHTS_1"]!))
+                    : nil
+
+                let influencesPerVertex = (jointIndices1 != nil && jointWeights1 != nil) ? 8 : 4
                 var influences: [MeshJointInfluence] = []
-                influences.reserveCapacity(positions.count * 4)
+                influences.reserveCapacity(positions.count * influencesPerVertex)
 
                 for v in 0..<positions.count {
-                    let j = jointIndices[v]
-                    let w = jointWeights[v]
-                    let sum = w.x + w.y + w.z + w.w
-                    let invSum: Float = sum > 1e-6 ? (1.0 / sum) : 1.0
-                    influences.append(MeshJointInfluence(jointIndex: Int(j.x), weight: w.x * invSum))
-                    influences.append(MeshJointInfluence(jointIndex: Int(j.y), weight: w.y * invSum))
-                    influences.append(MeshJointInfluence(jointIndex: Int(j.z), weight: w.z * invSum))
-                    influences.append(MeshJointInfluence(jointIndex: Int(j.w), weight: w.w * invSum))
+                    let j0 = jointIndices0[v]
+                    let w0 = jointWeights0[v]
+                    if let j1Arr = jointIndices1, let w1Arr = jointWeights1 {
+                        let j1 = j1Arr[v]
+                        let w1 = w1Arr[v]
+                        let sum = w0.x + w0.y + w0.z + w0.w + w1.x + w1.y + w1.z + w1.w
+                        let invSum: Float = sum > 1e-6 ? (1.0 / sum) : 1.0
+                        influences.append(MeshJointInfluence(jointIndex: Int(j0.x), weight: w0.x * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: Int(j0.y), weight: w0.y * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: Int(j0.z), weight: w0.z * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: Int(j0.w), weight: w0.w * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: Int(j1.x), weight: w1.x * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: Int(j1.y), weight: w1.y * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: Int(j1.z), weight: w1.z * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: Int(j1.w), weight: w1.w * invSum))
+                    } else {
+                        let sum = w0.x + w0.y + w0.z + w0.w
+                        let invSum: Float = sum > 1e-6 ? (1.0 / sum) : 1.0
+                        influences.append(MeshJointInfluence(jointIndex: Int(j0.x), weight: w0.x * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: Int(j0.y), weight: w0.y * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: Int(j0.z), weight: w0.z * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: Int(j0.w), weight: w0.w * invSum))
+                    }
                 }
                 part.skeletonID = skeletonID
                 part.jointInfluences = MeshResource.JointInfluences(
                     influences: MeshBuffer(influences),
-                    influencesPerVertex: 4
+                    influencesPerVertex: influencesPerVertex
                 )
             }
 
@@ -148,10 +233,19 @@ enum VRMMeshBuilder {
 
             if let matIdx = prim.material, matIdx >= 0, matIdx < builtMaterials.count {
                 surfaceMaterials.append(builtMaterials[matIdx].surface)
-                outlineMaterials.append(builtMaterials[matIdx].outline)
+                materialIndices.append(matIdx)
+                renderOrderOffsets.append(builtMaterials[matIdx].renderOrderOffset)
+                if let outlineMat = builtMaterials[matIdx].outline {
+                    var outlinePart = part
+                    outlinePart.id = "outline_\(meshIndex)_\(primIndex)"
+                    outlinePart.materialIndex = outlineMaterials.count
+                    outlineParts.append(outlinePart)
+                    outlineMaterials.append(outlineMat)
+                }
             } else {
                 surfaceMaterials.append(SimpleMaterial())
-                outlineMaterials.append(nil)
+                materialIndices.append(-1)
+                renderOrderOffsets.append(0)
             }
         }
 
@@ -163,15 +257,136 @@ enum VRMMeshBuilder {
         contents.instances = MeshInstanceCollection([instance])
 
         let meshResource = try MeshResource.generate(from: contents)
+
+        // Build dedicated outline-only MeshResource (Issue #7: zero draw calls for non-outlined primitives)
+        let outlineMeshResource: MeshResource?
+        if !outlineParts.isEmpty {
+            var outlineContents = MeshResource.Contents()
+            if let skeleton {
+                outlineContents.skeletons = MeshSkeletonCollection([skeleton])
+            }
+            let outlineModelID = "mesh_\(meshIndex)_outline"
+            outlineContents.models = MeshModelCollection([MeshResource.Model(id: outlineModelID, parts: outlineParts)])
+            outlineContents.instances = MeshInstanceCollection([MeshResource.Instance(id: "inst_\(meshIndex)_outline", model: outlineModelID)])
+            outlineMeshResource = try MeshResource.generate(from: outlineContents)
+        } else {
+            outlineMeshResource = nil
+        }
+
         return VRMBuiltMesh(
             meshResource: meshResource,
             materials: surfaceMaterials,
+            materialIndices: materialIndices,
+            renderOrderOffsets: renderOrderOffsets,
+            outlineMeshResource: outlineMeshResource,
             outlineMaterials: outlineMaterials,
             skeletonID: skeletonID,
             jointNodeIndices: jointNodeIndices,
             jointParentIndices: jointParentIndices,
             morphTargetNames: morphTargetNames
         )
+    }
+
+    // MARK: - Geometry Helpers (Triangulation, Normals, Tangents)
+
+    private static func triangulate(indices: [UInt32], mode: GLTFPrimitiveMode) -> [UInt32] {
+        switch mode {
+        case .triangles:
+            return indices
+        case .triangleStrip:
+            guard indices.count >= 3 else { return [] }
+            var out: [UInt32] = []
+            out.reserveCapacity((indices.count - 2) * 3)
+            for i in 0..<(indices.count - 2) {
+                if i % 2 == 0 {
+                    out.append(indices[i])
+                    out.append(indices[i + 1])
+                    out.append(indices[i + 2])
+                } else {
+                    out.append(indices[i + 1])
+                    out.append(indices[i])
+                    out.append(indices[i + 2])
+                }
+            }
+            return out
+        case .triangleFan:
+            guard indices.count >= 3 else { return [] }
+            var out: [UInt32] = []
+            out.reserveCapacity((indices.count - 2) * 3)
+            let root = indices[0]
+            for i in 1..<(indices.count - 1) {
+                out.append(root)
+                out.append(indices[i])
+                out.append(indices[i + 1])
+            }
+            return out
+        default:
+            return []
+        }
+    }
+
+    private static func computeVertexNormals(positions: [SIMD3<Float>], indices: [UInt32]) -> [SIMD3<Float>] {
+        var accum = [SIMD3<Float>](repeating: .zero, count: positions.count)
+        let triCount = indices.count / 3
+        for t in 0..<triCount {
+            let i0 = Int(indices[t * 3])
+            let i1 = Int(indices[t * 3 + 1])
+            let i2 = Int(indices[t * 3 + 2])
+            guard i0 < positions.count, i1 < positions.count, i2 < positions.count else { continue }
+            let e1 = positions[i1] - positions[i0]
+            let e2 = positions[i2] - positions[i0]
+            let faceNormal = vrmCross(e1, e2)
+            accum[i0] += faceNormal
+            accum[i1] += faceNormal
+            accum[i2] += faceNormal
+        }
+        return accum.map { vrmNormalize($0, fallback: SIMD3<Float>(0, 1, 0)) }
+    }
+
+    private static func computeTangents(
+        positions: [SIMD3<Float>],
+        normals: [SIMD3<Float>],
+        uvs: [SIMD2<Float>],
+        indices: [UInt32]
+    ) -> (tangents: [SIMD3<Float>], bitangents: [SIMD3<Float>]) {
+        var tan1 = [SIMD3<Float>](repeating: .zero, count: positions.count)
+        var tan2 = [SIMD3<Float>](repeating: .zero, count: positions.count)
+        let triCount = indices.count / 3
+        for t in 0..<triCount {
+            let i0 = Int(indices[t * 3])
+            let i1 = Int(indices[t * 3 + 1])
+            let i2 = Int(indices[t * 3 + 2])
+            guard i0 < positions.count, i1 < positions.count, i2 < positions.count else { continue }
+            let p0 = positions[i0], p1 = positions[i1], p2 = positions[i2]
+            let w0 = uvs[i0], w1 = uvs[i1], w2 = uvs[i2]
+            let x1 = p1.x - p0.x, x2 = p2.x - p0.x
+            let y1 = p1.y - p0.y, y2 = p2.y - p0.y
+            let z1 = p1.z - p0.z, z2 = p2.z - p0.z
+            let s1 = w1.x - w0.x, s2 = w2.x - w0.x
+            let t1 = w1.y - w0.y, t2 = w2.y - w0.y
+            let denom = s1 * t2 - s2 * t1
+            guard abs(denom) > 1e-8 else { continue }
+            let r = 1.0 / denom
+            let sdir = SIMD3<Float>((t2 * x1 - t1 * x2) * r, (t2 * y1 - t1 * y2) * r, (t2 * z1 - t1 * z2) * r)
+            let tdir = SIMD3<Float>((s1 * x2 - s2 * x1) * r, (s1 * y2 - s2 * y1) * r, (s1 * z2 - s2 * z1) * r)
+            tan1[i0] += sdir; tan1[i1] += sdir; tan1[i2] += sdir
+            tan2[i0] += tdir; tan2[i1] += tdir; tan2[i2] += tdir
+        }
+
+        var tangents: [SIMD3<Float>] = []
+        var bitangents: [SIMD3<Float>] = []
+        tangents.reserveCapacity(positions.count)
+        bitangents.reserveCapacity(positions.count)
+        for v in 0..<positions.count {
+            let n = normals[v]
+            let t = tan1[v]
+            let orthoT = vrmNormalize(t - n * vrmDot(n, t), fallback: SIMD3<Float>(1, 0, 0))
+            let handedness: Float = vrmDot(vrmCross(n, orthoT), tan2[v]) < 0 ? -1.0 : 1.0
+            let b = vrmNormalize(vrmCross(n, orthoT) * handedness, fallback: SIMD3<Float>(0, 1, 0))
+            tangents.append(orthoT)
+            bitangents.append(b)
+        }
+        return (tangents, bitangents)
     }
 
     private static func buildSkeleton(

@@ -65,8 +65,8 @@ struct VRMBatch3ParityTests {
         let worldLeftEye = graph.modelMatrices[1].decomposedTransform().rotation
         let leftDir = worldLeftEye.act(SIMD3<Float>(0, 0, 1))
         let yawDeg = atan2(leftDir.x, leftDir.z) * (180.0 / .pi)
-        // Outer outputScale 20 deg * 0.5 = 10 deg (not saturated 20 deg!)
-        #expect(abs(yawDeg - 10.0) < 0.5)
+        // Head rest yaw is +90 deg; outer outputScale 20 deg * 0.5 = +10 deg -> +100 deg total (not +110 deg!)
+        #expect(abs(yawDeg - 100.0) < 0.5)
     }
 
     @Test func normalizedRigTransformsHipsDeltaIntoParentSpaceAndComposesMissingOptionalBones() {
@@ -96,10 +96,10 @@ struct VRMBatch3ParityTests {
         let hipsModelPos = graph.modelMatrices[1].transformPoint(.zero)
         #expect(approxEqual(hipsModelPos, SIMD3<Float>(0, 1.0, 1.0)))
 
-        // Head must receive the composed 30 deg Y rotation from missing neck
+        // Parent rest yaw is +90 deg; composed +30 deg from missing neck -> +120 deg total
         let headForward = graph.modelMatrices[3].decomposedTransform().rotation.act(SIMD3<Float>(0, 0, 1))
         let headYaw = atan2(headForward.x, headForward.z) * (180.0 / .pi)
-        #expect(abs(headYaw - 30.0) < 0.5)
+        #expect(abs(headYaw - 120.0) < 0.5)
     }
 
     @Test func animationPlayerStopClearsClipSeekAndLookAtRotationWorks() throws {

@@ -4,9 +4,21 @@ import RealityKit
 import simd
 import VRMCore
 
+/// Internal tag identifying a glTF node entity so `Entity.clone(recursive:)` can rebind runtime state.
+struct VRMNodeTagComponent: Component, Sendable {
+    let nodeIndex: Int
+}
+
+/// Internal tag identifying a dedicated outline `ModelEntity` for `Entity.clone(recursive:)` rebinding.
+struct VRMOutlineTagComponent: Component, Sendable {
+    let nodeIndex: Int
+}
+
 /// Internal binding between a skinned `ModelEntity` and its skeleton joint node indices.
 @MainActor
 struct VRMSkinnedMeshBinding {
+    let nodeIndex: Int
+    let isOutline: Bool
     let entity: ModelEntity
     let skeletonID: String
     let jointNodeIndices: [Int]
@@ -18,6 +30,7 @@ struct VRMSkinnedMeshBinding {
 @MainActor
 struct VRMMorphMeshBinding {
     let nodeIndex: Int
+    let isOutline: Bool
     let entity: ModelEntity
     let morphTargetNames: [String]
 }
@@ -25,6 +38,7 @@ struct VRMMorphMeshBinding {
 /// Internal binding mapping a `ModelEntity`'s material slots back to `VRMDocument.materials` indices.
 @MainActor
 struct VRMMaterialSlotBinding {
+    let nodeIndex: Int
     let entity: ModelEntity
     let materialIndices: [Int]
     let baseMaterials: [any Material]
@@ -38,12 +52,13 @@ struct VRMRuntimeComponent: Component, @unchecked Sendable {
 /// Per-entity runtime bridge driven exclusively by `VRMSystem` each frame.
 @MainActor
 final class VRMRuntimeState {
+    weak var ownerEntity: Entity?
     let document: VRMDocument
     var pipeline: VRMUpdatePipeline
     var animationPlayer = VRMAnimationPlayer()
 
     let nodeEntities: [Int: Entity]
-    private let firstPersonHiddenEntities: [Entity]
+    private let firstPersonHiddenNodeIndices: [Int]
     private let skinnedBindings: [VRMSkinnedMeshBinding]
     private let morphBindings: [VRMMorphMeshBinding]
     private let materialBindings: [VRMMaterialSlotBinding]
@@ -54,23 +69,96 @@ final class VRMRuntimeState {
     private var hasActiveMaterialOverrides = false
 
     init(
+        ownerEntity: Entity,
         document: VRMDocument,
         pipeline: VRMUpdatePipeline,
         nodeEntities: [Int: Entity],
-        firstPersonHiddenEntities: [Entity],
+        firstPersonHiddenNodeIndices: [Int],
         skinnedBindings: [VRMSkinnedMeshBinding],
         morphBindings: [VRMMorphMeshBinding],
         materialBindings: [VRMMaterialSlotBinding],
         initialViewMode: VRMComponent.ViewMode
     ) {
+        self.ownerEntity = ownerEntity
         self.document = document
         self.pipeline = pipeline
         self.nodeEntities = nodeEntities
-        self.firstPersonHiddenEntities = firstPersonHiddenEntities
+        self.firstPersonHiddenNodeIndices = firstPersonHiddenNodeIndices
         self.skinnedBindings = skinnedBindings
         self.morphBindings = morphBindings
         self.materialBindings = materialBindings
         applyFirstPersonVisibility(for: initialViewMode)
+    }
+
+    /// Creates an independent runtime state rebound to a cloned entity hierarchy (`Entity.clone(recursive:)`).
+    func reboundClone(for clonedRoot: Entity) -> VRMRuntimeState? {
+        guard let freshPipeline = try? VRMUpdatePipeline(
+            document: document,
+            springBoneConfiguration: clonedRoot.components[VRMSpringBoneComponent.self]?.configuration ?? VRMSpringBoneConfiguration()
+        ) else {
+            return nil
+        }
+
+        var clonedNodes: [Int: Entity] = [:]
+        var clonedOutlines: [Int: ModelEntity] = [:]
+        func collect(_ entity: Entity) {
+            if let tag = entity.components[VRMNodeTagComponent.self] {
+                clonedNodes[tag.nodeIndex] = entity
+            }
+            if let outTag = entity.components[VRMOutlineTagComponent.self],
+               let modelEnt = entity as? ModelEntity {
+                clonedOutlines[outTag.nodeIndex] = modelEnt
+            }
+            for child in entity.children {
+                collect(child)
+            }
+        }
+        collect(clonedRoot)
+
+        let reboundSkinned: [VRMSkinnedMeshBinding] = skinnedBindings.compactMap { b in
+            let target: ModelEntity? = b.isOutline ? clonedOutlines[b.nodeIndex] : (clonedNodes[b.nodeIndex] as? ModelEntity)
+            guard let target else { return nil }
+            return VRMSkinnedMeshBinding(
+                nodeIndex: b.nodeIndex,
+                isOutline: b.isOutline,
+                entity: target,
+                skeletonID: b.skeletonID,
+                jointNodeIndices: b.jointNodeIndices,
+                jointParentIndices: b.jointParentIndices,
+                jointNames: b.jointNames
+            )
+        }
+        let reboundMorph: [VRMMorphMeshBinding] = morphBindings.compactMap { b in
+            let target: ModelEntity? = b.isOutline ? clonedOutlines[b.nodeIndex] : (clonedNodes[b.nodeIndex] as? ModelEntity)
+            guard let target else { return nil }
+            return VRMMorphMeshBinding(
+                nodeIndex: b.nodeIndex,
+                isOutline: b.isOutline,
+                entity: target,
+                morphTargetNames: b.morphTargetNames
+            )
+        }
+        let reboundMaterial: [VRMMaterialSlotBinding] = materialBindings.compactMap { b in
+            guard let target = clonedNodes[b.nodeIndex] as? ModelEntity else { return nil }
+            return VRMMaterialSlotBinding(
+                nodeIndex: b.nodeIndex,
+                entity: target,
+                materialIndices: b.materialIndices,
+                baseMaterials: b.baseMaterials
+            )
+        }
+        let viewMode = clonedRoot.components[VRMComponent.self]?.viewMode ?? .thirdPerson
+        return VRMRuntimeState(
+            ownerEntity: clonedRoot,
+            document: document,
+            pipeline: freshPipeline,
+            nodeEntities: clonedNodes,
+            firstPersonHiddenNodeIndices: firstPersonHiddenNodeIndices,
+            skinnedBindings: reboundSkinned,
+            morphBindings: reboundMorph,
+            materialBindings: reboundMaterial,
+            initialViewMode: viewMode
+        )
     }
 
     func update(entity: Entity, deltaTime: Float) {
@@ -275,8 +363,8 @@ final class VRMRuntimeState {
                 entity.isEnabled = true
             }
         }
-        for headEntity in firstPersonHiddenEntities {
-            headEntity.isEnabled = (viewMode != .firstPerson)
+        for headNodeIdx in firstPersonHiddenNodeIndices {
+            nodeEntities[headNodeIdx]?.isEnabled = (viewMode != .firstPerson)
         }
     }
 }
@@ -306,6 +394,8 @@ public final class VRMSystem: System {
         VRMHumanoidPoseComponent.registerComponent()
         VRMAnimationComponent.registerComponent()
         VRMRuntimeComponent.registerComponent()
+        VRMNodeTagComponent.registerComponent()
+        VRMOutlineTagComponent.registerComponent()
         registerSystem()
         isRegistered = true
     }
@@ -315,7 +405,13 @@ public final class VRMSystem: System {
         for entity in context.entities(matching: Self.query, updatingSystemWhen: .rendering) {
             guard let runtime = entity.components[VRMRuntimeComponent.self] else { continue }
             MainActor.assumeIsolated {
-                runtime.state.update(entity: entity, deltaTime: dt)
+                if runtime.state.ownerEntity !== entity,
+                   let rebound = runtime.state.reboundClone(for: entity) {
+                    entity.components.set(VRMRuntimeComponent(state: rebound))
+                    rebound.update(entity: entity, deltaTime: dt)
+                } else {
+                    runtime.state.update(entity: entity, deltaTime: dt)
+                }
             }
         }
     }

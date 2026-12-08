@@ -57,7 +57,9 @@ public final class VRMTextureCache {
               let imageIdx = document.gltf.textures[texIdx].source else {
             return nil
         }
-        let key = "\(texIdx)_\(semantic)"
+        let sampler = gltfSampler(for: texIdx)
+        let usesMipmaps = Self.usesMipmaps(minFilter: sampler?.minFilter)
+        let key = "\(imageIdx)_\(semantic)_\(usesMipmaps)"
         if let existing = cache[key] {
             return existing
         }
@@ -65,13 +67,149 @@ public final class VRMTextureCache {
               let cgImage = Self.decodeCGImage(from: data) else {
             return nil
         }
-        let options = TextureResource.CreateOptions(semantic: semantic)
+        let options = TextureResource.CreateOptions(
+            semantic: semantic,
+            mipmapsMode: usesMipmaps ? .allocateAndGenerateAll : .none
+        )
         guard let resource = try? TextureResource(image: cgImage, options: options) else {
             return nil
         }
         cache[key] = resource
         return resource
     }
+
+    /// Returns a `MaterialParameters.Texture` configured with the glTF texture's `GLTFSampler` (wrap/filter/mipmap).
+    public func materialTexture(
+        at gltfTextureIndex: Int?,
+        semantic: TextureResource.Semantic = .color
+    ) -> MaterialParameters.Texture? {
+        guard let texIdx = gltfTextureIndex,
+              let resource = texture(at: texIdx, semantic: semantic) else {
+            return nil
+        }
+        #if canImport(Metal)
+        if let gltfSampler = gltfSampler(for: texIdx) {
+            let desc = MTLSamplerDescriptor()
+            desc.sAddressMode = Self.addressMode(gltfSampler.wrapS)
+            desc.tAddressMode = Self.addressMode(gltfSampler.wrapT)
+            desc.magFilter = (gltfSampler.magFilter == 9728) ? .nearest : .linear
+            switch gltfSampler.minFilter {
+            case 9728: // NEAREST
+                desc.minFilter = .nearest
+                desc.mipFilter = .notMipmapped
+            case 9729: // LINEAR
+                desc.minFilter = .linear
+                desc.mipFilter = .notMipmapped
+            case 9984: // NEAREST_MIPMAP_NEAREST
+                desc.minFilter = .nearest
+                desc.mipFilter = .nearest
+            case 9985: // LINEAR_MIPMAP_NEAREST
+                desc.minFilter = .linear
+                desc.mipFilter = .nearest
+            case 9986: // NEAREST_MIPMAP_LINEAR
+                desc.minFilter = .nearest
+                desc.mipFilter = .linear
+            case 9987: // LINEAR_MIPMAP_LINEAR
+                desc.minFilter = .linear
+                desc.mipFilter = .linear
+            default:
+                desc.minFilter = .linear
+                desc.mipFilter = .linear
+            }
+            return MaterialParameters.Texture(resource, sampler: MaterialParameters.Texture.Sampler(desc))
+        }
+        #endif
+        return MaterialParameters.Texture(resource)
+    }
+
+    /// Extracts a single color channel (0=R, 1=G, 2=B) into a grayscale `.raw` `TextureResource`
+    /// (used for glTF `metallicRoughnessTexture` where G=roughness and B=metallic).
+    func channelTexture(at gltfTextureIndex: Int?, channelIndex: Int) -> TextureResource? {
+        guard let texIdx = gltfTextureIndex,
+              texIdx >= 0, texIdx < document.gltf.textures.count,
+              let imageIdx = document.gltf.textures[texIdx].source,
+              channelIndex >= 0, channelIndex < 4 else {
+            return nil
+        }
+        let key = "ch_\(imageIdx)_\(channelIndex)"
+        if let existing = cache[key] {
+            return existing
+        }
+        guard let (data, _) = try? reader.readImageData(imageIndex: imageIdx),
+              let sourceImage = Self.decodeCGImage(from: data) else {
+            return nil
+        }
+        #if canImport(CoreGraphics)
+        let width = sourceImage.width
+        let height = sourceImage.height
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        let drawn: Bool = rgba.withUnsafeMutableBytes { ptr in
+            guard let ctx = CGContext(
+                data: ptr.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo.rawValue
+            ) else { return false }
+            ctx.draw(sourceImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        var gray = [UInt8](repeating: 0, count: width * height)
+        for i in 0..<(width * height) {
+            gray[i] = rgba[i * 4 + channelIndex]
+        }
+        let graySpace = CGColorSpaceCreateDeviceGray()
+        let grayImage: CGImage? = gray.withUnsafeMutableBytes { ptr in
+            guard let ctx = CGContext(
+                data: ptr.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width,
+                space: graySpace,
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return nil }
+            return ctx.makeImage()
+        }
+        guard let grayImage,
+              let resource = try? TextureResource(image: grayImage, options: .init(semantic: .raw)) else {
+            return nil
+        }
+        cache[key] = resource
+        return resource
+        #else
+        return nil
+        #endif
+    }
+
+    private func gltfSampler(for gltfTextureIndex: Int) -> GLTFSampler? {
+        guard gltfTextureIndex >= 0, gltfTextureIndex < document.gltf.textures.count,
+              let samplerIdx = document.gltf.textures[gltfTextureIndex].sampler,
+              samplerIdx >= 0, samplerIdx < document.gltf.samplers.count else {
+            return nil
+        }
+        return document.gltf.samplers[samplerIdx]
+    }
+
+    private static func usesMipmaps(minFilter: Int?) -> Bool {
+        guard let f = minFilter else { return true }
+        return f >= 9984 && f <= 9987
+    }
+
+    #if canImport(Metal)
+    private static func addressMode(_ wrap: Int) -> MTLSamplerAddressMode {
+        switch wrap {
+        case 33071: return .clampToEdge
+        case 33648: return .mirrorRepeat
+        default: return .repeat
+        }
+    }
+    #endif
 
     /// Returns a 1x1 solid color `TextureResource` (used for safe MToon defaults and color factors).
     func solidColorTexture(rgba: SIMD4<Float>, semantic: TextureResource.Semantic = .color) -> TextureResource? {
@@ -224,10 +362,17 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             )
 
             let baseTint = Self.colorFromSIMD4(mtoon.baseColorFactor)
-            if let baseTex = textures.texture(at: mtoon.baseColorTextureIndex, semantic: .color) {
-                material.baseColor = CustomMaterial.BaseColor(tint: baseTint, texture: .init(baseTex))
+            if let baseTex = textures.materialTexture(at: mtoon.baseColorTextureIndex, semantic: .color) {
+                material.baseColor = CustomMaterial.BaseColor(tint: baseTint, texture: baseTex)
             } else {
                 material.baseColor = CustomMaterial.BaseColor(tint: baseTint)
+            }
+            if mtoon.textureScale != SIMD2<Float>(1, 1) || mtoon.textureOffset != .zero || mtoon.textureRotation != 0 {
+                material.textureCoordinateTransform = MaterialParameterTypes.TextureCoordinateTransform(
+                    offset: mtoon.textureOffset,
+                    scale: mtoon.textureScale,
+                    rotation: mtoon.textureRotation
+                )
             }
 
             if let normalTex = textures.texture(at: mtoon.normalTextureIndex, semantic: .normal) {
@@ -364,10 +509,17 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
     private func buildUnlit(_ std: VRMStandardMaterial, textures: VRMTextureCache) -> UnlitMaterial {
         var mat = UnlitMaterial()
         let tint = Self.colorFromSIMD4(std.baseColorFactor)
-        if let tex = textures.texture(at: std.baseColorTextureIndex, semantic: .color) {
-            mat.color = UnlitMaterial.BaseColor(tint: tint, texture: .init(tex))
+        if let tex = textures.materialTexture(at: std.baseColorTextureIndex, semantic: .color) {
+            mat.color = UnlitMaterial.BaseColor(tint: tint, texture: tex)
         } else {
             mat.color = UnlitMaterial.BaseColor(tint: tint)
+        }
+        if std.textureScale != SIMD2<Float>(1, 1) || std.textureOffset != .zero || std.textureRotation != 0 {
+            mat.textureCoordinateTransform = MaterialParameterTypes.TextureCoordinateTransform(
+                offset: std.textureOffset,
+                scale: std.textureScale,
+                rotation: std.textureRotation
+            )
         }
         mat.faceCulling = std.doubleSided ? .none : .back
         if std.alphaMode == .blend {
@@ -381,15 +533,33 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
     private func buildPBR(_ std: VRMStandardMaterial, textures: VRMTextureCache) -> PhysicallyBasedMaterial {
         var mat = PhysicallyBasedMaterial()
         let tint = Self.colorFromSIMD4(std.baseColorFactor)
-        if let tex = textures.texture(at: std.baseColorTextureIndex, semantic: .color) {
-            mat.baseColor = PhysicallyBasedMaterial.BaseColor(tint: tint, texture: .init(tex))
+        if let tex = textures.materialTexture(at: std.baseColorTextureIndex, semantic: .color) {
+            mat.baseColor = PhysicallyBasedMaterial.BaseColor(tint: tint, texture: tex)
         } else {
             mat.baseColor = PhysicallyBasedMaterial.BaseColor(tint: tint)
         }
-        mat.metallic = .init(floatLiteral: std.metallicFactor)
-        mat.roughness = .init(floatLiteral: std.roughnessFactor)
-        if let normalTex = textures.texture(at: std.normalTextureIndex, semantic: .normal) {
-            mat.normal = PhysicallyBasedMaterial.Normal(texture: .init(normalTex))
+        if let metallicTex = textures.channelTexture(at: std.metallicRoughnessTextureIndex, channelIndex: 2) {
+            mat.metallic = PhysicallyBasedMaterial.Metallic(scale: std.metallicFactor, texture: .init(metallicTex))
+        } else {
+            mat.metallic = .init(floatLiteral: std.metallicFactor)
+        }
+        if let roughnessTex = textures.channelTexture(at: std.metallicRoughnessTextureIndex, channelIndex: 1) {
+            mat.roughness = PhysicallyBasedMaterial.Roughness(scale: std.roughnessFactor, texture: .init(roughnessTex))
+        } else {
+            mat.roughness = .init(floatLiteral: std.roughnessFactor)
+        }
+        if let normalTex = textures.materialTexture(at: std.normalTextureIndex, semantic: .normal) {
+            mat.normal = PhysicallyBasedMaterial.Normal(texture: normalTex)
+        }
+        if let occlusionTex = textures.materialTexture(at: std.occlusionTextureIndex, semantic: .raw) {
+            mat.ambientOcclusion = PhysicallyBasedMaterial.AmbientOcclusion(texture: occlusionTex)
+        }
+        if std.textureScale != SIMD2<Float>(1, 1) || std.textureOffset != .zero || std.textureRotation != 0 {
+            mat.textureCoordinateTransform = MaterialParameterTypes.TextureCoordinateTransform(
+                offset: std.textureOffset,
+                scale: std.textureScale,
+                rotation: std.textureRotation
+            )
         }
         if std.emissiveFactor.x > 0 || std.emissiveFactor.y > 0 || std.emissiveFactor.z > 0 {
             let emissiveColor = Self.colorFromSIMD4(SIMD4<Float>(std.emissiveFactor.x, std.emissiveFactor.y, std.emissiveFactor.z, 1.0))

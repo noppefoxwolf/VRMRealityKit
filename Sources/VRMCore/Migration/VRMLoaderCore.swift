@@ -18,6 +18,22 @@ public enum VRMLoaderCore {
             throw VRMError.invalidJSON(String(describing: error))
         }
 
+        let supportedExtensions: Set<String> = [
+            "VRMC_vrm",
+            "VRMC_springBone",
+            "VRMC_springBone_extended_collider",
+            "VRMC_materials_mtoon",
+            "VRMC_node_constraint",
+            "VRM",
+            "KHR_materials_unlit",
+            "KHR_materials_emissive_strength",
+            "KHR_texture_transform",
+        ]
+        let unsupported = gltf.extensionsRequired.filter { !supportedExtensions.contains($0) }
+        if !unsupported.isEmpty {
+            throw VRMError.unsupportedRequiredExtensions(unsupported)
+        }
+
         if let vrm1Raw = gltf.extensions?["VRMC_vrm"] {
             let vrm1 = try vrm1Raw.decode(VRM1Extension.self)
             return try buildFromVRM1(vrm1: vrm1, gltf: gltf, binaryChunk: glb.binaryChunk)
@@ -322,10 +338,12 @@ public enum VRMLoaderCore {
                 uvAnimationScrollYSpeedFactor: m.uvAnimationScrollYSpeedFactor ?? 0.0,
                 uvAnimationRotationSpeedFactor: m.uvAnimationRotationSpeedFactor ?? 0.0,
                 textureScale: vec2(transform?.scale, default: SIMD2<Float>(1, 1)),
-                textureOffset: vec2(transform?.offset, default: .zero)
+                textureOffset: vec2(transform?.offset, default: .zero),
+                textureRotation: transform?.rotation ?? 0.0
             ))
         }
 
+        let stdTransform = pbr?.baseColorTexture?.textureTransform
         let std = VRMStandardMaterial(
             name: mat.name,
             alphaMode: mat.alphaMode,
@@ -338,10 +356,15 @@ public enum VRMLoaderCore {
             metallicRoughnessTextureIndex: pbr?.metallicRoughnessTexture?.index,
             normalTextureIndex: mat.normalTexture?.index,
             normalTextureScale: mat.normalTexture?.scale ?? 1.0,
+            occlusionTextureIndex: mat.occlusionTexture?.index,
+            occlusionStrength: mat.occlusionTexture?.strength ?? 1.0,
             emissiveFactor: emissive,
             emissiveTextureIndex: mat.emissiveTexture?.index,
             emissiveStrength: mat.emissiveStrength,
-            isUnlit: mat.isUnlit
+            isUnlit: mat.isUnlit,
+            textureScale: vec2(stdTransform?.scale, default: SIMD2<Float>(1, 1)),
+            textureOffset: vec2(stdTransform?.offset, default: .zero),
+            textureRotation: stdTransform?.rotation ?? 0.0
         )
         return mat.isUnlit ? .unlit(std) : .pbr(std)
     }
@@ -482,10 +505,14 @@ public enum VRMLoaderCore {
             for mv in group.materialValues {
                 guard let matIdx = materialNameToIndex[mv.materialName] else { continue }
                 if mv.propertyName == "_MainTex_ST" && mv.targetValue.count >= 4 {
+                    let scaleX = mv.targetValue[0]
+                    let scaleY = mv.targetValue[1]
+                    let offsetX = mv.targetValue[2]
+                    let offsetY = 1.0 - mv.targetValue[3] - scaleY
                     uvBinds.append(VRMTextureTransformBind(
                         material: matIdx,
-                        scale: SIMD2<Float>(mv.targetValue[0], mv.targetValue[1]),
-                        offset: SIMD2<Float>(mv.targetValue[2], mv.targetValue[3])
+                        scale: SIMD2<Float>(scaleX, scaleY),
+                        offset: SIMD2<Float>(offsetX, offsetY)
                     ))
                 } else if let colorType = mapVRM0MaterialPropertyColorType(mv.propertyName) {
                     colorBinds.append(VRMMaterialColorBind(

@@ -144,17 +144,13 @@ public extension Entity {
                 )
                 let modelEntity = ModelEntity(mesh: built.meshResource, materials: built.materials)
 
-                let gltfMesh = document.gltf.meshes[meshIdx]
-                let matIndices: [Int] = gltfMesh.primitives.map { $0.material ?? -1 }
-                if let maxOrder = matIndices.compactMap({ idx -> Int? in
-                    idx >= 0 && idx < builtMaterials.count ? builtMaterials[idx].renderOrderOffset : nil
-                }).max(), maxOrder != 0 {
-                    modelEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
-                }
+                let maxOrder = built.renderOrderOffsets.max() ?? 0
+                modelEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
 
                 materialBindings.append(VRMMaterialSlotBinding(
+                    nodeIndex: nodeIdx,
                     entity: modelEntity,
-                    materialIndices: matIndices,
+                    materialIndices: built.materialIndices,
                     baseMaterials: built.materials
                 ))
 
@@ -165,6 +161,8 @@ public extension Entity {
 
                 if let skelID = built.skeletonID {
                     skinnedBindings.append(VRMSkinnedMeshBinding(
+                        nodeIndex: nodeIdx,
+                        isOutline: false,
                         entity: modelEntity,
                         skeletonID: skelID,
                         jointNodeIndices: built.jointNodeIndices,
@@ -178,23 +176,24 @@ public extension Entity {
                     modelEntity.components.set(BlendShapeWeightsComponent(weightsMapping: mapping))
                     morphBindings.append(VRMMorphMeshBinding(
                         nodeIndex: nodeIdx,
+                        isOutline: false,
                         entity: modelEntity,
                         morphTargetNames: built.morphTargetNames
                     ))
                 }
 
-                if configuration.isOutlineEnabled, built.outlineMaterials.contains(where: { $0 != nil }) {
-                    var hiddenMaterial = UnlitMaterial(color: .clear)
-                    hiddenMaterial.blending = .transparent(opacity: .init(floatLiteral: 0.0))
-                    hiddenMaterial.writesDepth = false
-                    let outlineMats: [any Material] = built.outlineMaterials.map {
-                        $0 ?? hiddenMaterial
-                    }
-                    let outlineEntity = ModelEntity(mesh: built.meshResource, materials: outlineMats)
+                if configuration.isOutlineEnabled,
+                   let outlineMesh = built.outlineMeshResource,
+                   !built.outlineMaterials.isEmpty {
+                    let outlineEntity = ModelEntity(mesh: outlineMesh, materials: built.outlineMaterials)
                     outlineEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")_outline"
+                    outlineEntity.components.set(VRMOutlineTagComponent(nodeIndex: nodeIdx))
                     outlineEntity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    outlineEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
                     if let skelID = built.skeletonID {
                         skinnedBindings.append(VRMSkinnedMeshBinding(
+                            nodeIndex: nodeIdx,
+                            isOutline: true,
                             entity: outlineEntity,
                             skeletonID: skelID,
                             jointNodeIndices: built.jointNodeIndices,
@@ -203,10 +202,11 @@ public extension Entity {
                         ))
                     }
                     if !built.morphTargetNames.isEmpty {
-                        let mapping = BlendShapeWeightsMapping(meshResource: built.meshResource)
+                        let mapping = BlendShapeWeightsMapping(meshResource: outlineMesh)
                         outlineEntity.components.set(BlendShapeWeightsComponent(weightsMapping: mapping))
                         morphBindings.append(VRMMorphMeshBinding(
                             nodeIndex: nodeIdx,
+                            isOutline: true,
                             entity: outlineEntity,
                             morphTargetNames: built.morphTargetNames
                         ))
@@ -220,6 +220,7 @@ public extension Entity {
             }
 
             entity.name = gltfNode.name ?? "node_\(nodeIdx)"
+            entity.components.set(VRMNodeTagComponent(nodeIndex: nodeIdx))
             let rest = pipeline.nodeGraph.restTransforms[nodeIdx]
             entity.transform = Transform(
                 scale: rest.scale,
@@ -250,11 +251,15 @@ public extension Entity {
             }
         }
 
+        let firstPersonHiddenNodeIndices = firstPersonHiddenEntities.compactMap {
+            $0.components[VRMNodeTagComponent.self]?.nodeIndex
+        }
         let runtimeState = VRMRuntimeState(
+            ownerEntity: rootEntity,
             document: document,
             pipeline: pipeline,
             nodeEntities: nodeEntities,
-            firstPersonHiddenEntities: firstPersonHiddenEntities,
+            firstPersonHiddenNodeIndices: firstPersonHiddenNodeIndices,
             skinnedBindings: skinnedBindings,
             morphBindings: morphBindings,
             materialBindings: materialBindings,

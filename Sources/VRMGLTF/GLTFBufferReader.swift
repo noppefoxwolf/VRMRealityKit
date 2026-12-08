@@ -72,6 +72,32 @@ public struct GLTFBufferReader: Sendable {
         return result
     }
 
+    /// Reads `COLOR_0` vertex colors supporting both `VEC3` (alpha = 1.0) and `VEC4` accessors.
+    public func readColor0(accessorIndex: Int) throws(GLTFBufferError) -> [SIMD4<Float>] {
+        let accessor = try getAccessor(accessorIndex)
+        let floats = try readFloatComponents(accessor: accessor)
+        switch accessor.type {
+        case .vec4:
+            var result: [SIMD4<Float>] = []
+            result.reserveCapacity(accessor.count)
+            for i in 0..<accessor.count {
+                let b = i * 4
+                result.append(SIMD4<Float>(floats[b], floats[b + 1], floats[b + 2], floats[b + 3]))
+            }
+            return result
+        case .vec3:
+            var result: [SIMD4<Float>] = []
+            result.reserveCapacity(accessor.count)
+            for i in 0..<accessor.count {
+                let b = i * 3
+                result.append(SIMD4<Float>(floats[b], floats[b + 1], floats[b + 2], 1.0))
+            }
+            return result
+        default:
+            throw .typeMismatch(expected: "VEC3 or VEC4", actual: accessor.type.rawValue)
+        }
+    }
+
     public func readVec4(accessorIndex: Int) throws(GLTFBufferError) -> [SIMD4<Float>] {
         let accessor = try getAccessor(accessorIndex)
         guard accessor.type == .vec4 else {
@@ -268,6 +294,31 @@ public struct GLTFBufferReader: Sendable {
                     output[i * compCount + c] = try readUInt32Value(
                         bin,
                         at: elemOffset + c * compSize,
+                        componentType: accessor.componentType
+                    )
+                }
+            }
+        }
+
+        // Apply sparse overrides if present
+        if let sparse = accessor.sparse, sparse.count > 0 {
+            let indices = try readSparseIndices(sparse.indices, count: sparse.count)
+            let valuesView = try getBufferView(sparse.values.bufferView)
+            let bin = try resolveBufferData(bufferIndex: valuesView.buffer)
+            let valuesBase = valuesView.byteOffset + sparse.values.byteOffset
+            let elemByteSize = compCount * compSize
+
+            for s in 0..<sparse.count {
+                let targetIndex = Int(indices[s])
+                guard targetIndex >= 0, targetIndex < accessor.count else { continue }
+                let srcOffset = valuesBase + s * elemByteSize
+                guard srcOffset >= 0, srcOffset + elemByteSize <= bin.count else {
+                    throw .byteRangeOutOfBounds(offset: srcOffset, length: elemByteSize, bufferSize: bin.count)
+                }
+                for c in 0..<compCount {
+                    output[targetIndex * compCount + c] = try readUInt32Value(
+                        bin,
+                        at: srcOffset + c * compSize,
                         componentType: accessor.componentType
                     )
                 }

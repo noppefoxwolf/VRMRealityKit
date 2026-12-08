@@ -9,6 +9,7 @@ public enum VRMError: Error, Equatable, Sendable {
     case invalidJSON(String)
     case missingRequiredHumanoidBones([VRMHumanoidBone])
     case cyclicNodeConstraint([Int])
+    case unsupportedRequiredExtensions([String])
 }
 
 public enum VRMVersion: Sendable, Equatable, Hashable {
@@ -505,6 +506,7 @@ public struct VRMMToonMaterial: Sendable, Equatable {
     // Base UV transform
     public let textureScale: SIMD2<Float>
     public let textureOffset: SIMD2<Float>
+    public let textureRotation: Float
 
     public init(
         name: String? = nil,
@@ -544,7 +546,8 @@ public struct VRMMToonMaterial: Sendable, Equatable {
         uvAnimationScrollYSpeedFactor: Float = 0.0,
         uvAnimationRotationSpeedFactor: Float = 0.0,
         textureScale: SIMD2<Float> = SIMD2<Float>(1, 1),
-        textureOffset: SIMD2<Float> = .zero
+        textureOffset: SIMD2<Float> = .zero,
+        textureRotation: Float = 0.0
     ) {
         self.name = name
         self.alphaMode = alphaMode
@@ -584,6 +587,7 @@ public struct VRMMToonMaterial: Sendable, Equatable {
         self.uvAnimationRotationSpeedFactor = uvAnimationRotationSpeedFactor
         self.textureScale = textureScale
         self.textureOffset = textureOffset
+        self.textureRotation = textureRotation
     }
 }
 
@@ -599,10 +603,59 @@ public struct VRMStandardMaterial: Sendable, Equatable {
     public let metallicRoughnessTextureIndex: Int?
     public let normalTextureIndex: Int?
     public let normalTextureScale: Float
+    public let occlusionTextureIndex: Int?
+    public let occlusionStrength: Float
     public let emissiveFactor: SIMD3<Float>
     public let emissiveTextureIndex: Int?
     public let emissiveStrength: Float
     public let isUnlit: Bool
+    public let textureScale: SIMD2<Float>
+    public let textureOffset: SIMD2<Float>
+    public let textureRotation: Float
+
+    public init(
+        name: String? = nil,
+        alphaMode: GLTFAlphaMode = .opaque,
+        alphaCutoff: Float = 0.5,
+        doubleSided: Bool = false,
+        baseColorFactor: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1),
+        baseColorTextureIndex: Int? = nil,
+        metallicFactor: Float = 1.0,
+        roughnessFactor: Float = 1.0,
+        metallicRoughnessTextureIndex: Int? = nil,
+        normalTextureIndex: Int? = nil,
+        normalTextureScale: Float = 1.0,
+        occlusionTextureIndex: Int? = nil,
+        occlusionStrength: Float = 1.0,
+        emissiveFactor: SIMD3<Float> = .zero,
+        emissiveTextureIndex: Int? = nil,
+        emissiveStrength: Float = 1.0,
+        isUnlit: Bool = false,
+        textureScale: SIMD2<Float> = SIMD2<Float>(1, 1),
+        textureOffset: SIMD2<Float> = .zero,
+        textureRotation: Float = 0.0
+    ) {
+        self.name = name
+        self.alphaMode = alphaMode
+        self.alphaCutoff = alphaCutoff
+        self.doubleSided = doubleSided
+        self.baseColorFactor = baseColorFactor
+        self.baseColorTextureIndex = baseColorTextureIndex
+        self.metallicFactor = metallicFactor
+        self.roughnessFactor = roughnessFactor
+        self.metallicRoughnessTextureIndex = metallicRoughnessTextureIndex
+        self.normalTextureIndex = normalTextureIndex
+        self.normalTextureScale = normalTextureScale
+        self.occlusionTextureIndex = occlusionTextureIndex
+        self.occlusionStrength = occlusionStrength
+        self.emissiveFactor = emissiveFactor
+        self.emissiveTextureIndex = emissiveTextureIndex
+        self.emissiveStrength = emissiveStrength
+        self.isUnlit = isUnlit
+        self.textureScale = textureScale
+        self.textureOffset = textureOffset
+        self.textureRotation = textureRotation
+    }
 }
 
 public enum VRMMaterial: Sendable, Equatable {

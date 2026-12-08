@@ -211,6 +211,10 @@ public struct GLTFNormalTextureInfo: Sendable, Equatable, Codable {
     public let scale: Float
     public let extensions: [String: GLTFJSONValue]?
 
+    public var textureTransform: GLTFTextureTransform? {
+        try? extensions?["KHR_texture_transform"]?.decode(GLTFTextureTransform.self)
+    }
+
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         index = try c.decode(Int.self, forKey: .index)
@@ -225,6 +229,10 @@ public struct GLTFOcclusionTextureInfo: Sendable, Equatable, Codable {
     public let texCoord: Int
     public let strength: Float
     public let extensions: [String: GLTFJSONValue]?
+
+    public var textureTransform: GLTFTextureTransform? {
+        try? extensions?["KHR_texture_transform"]?.decode(GLTFTextureTransform.self)
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
