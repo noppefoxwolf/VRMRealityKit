@@ -17,8 +17,26 @@ public enum VRMExporter {
         if !document.springBone.springs.isEmpty || !document.springBone.colliders.isEmpty {
             extUsed.insert("VRMC_springBone")
         }
+        let hasExtendedCollider = document.springBone.colliders.contains {
+            switch $0.shape {
+            case .plane, .sphereInside, .capsuleInside: return true
+            case .sphere, .capsule: return false
+            }
+        }
+        if hasExtendedCollider {
+            extUsed.insert("VRMC_springBone_extended_collider")
+        }
         if document.materials.contains(where: { if case .mtoon = $0 { return true }; return false }) {
             extUsed.insert("VRMC_materials_mtoon")
+        }
+        let hasMToonTexTransform = document.materials.contains {
+            if case .mtoon(let m) = $0 {
+                return m.textureScale != SIMD2<Float>(1, 1) || m.textureOffset != .zero
+            }
+            return false
+        }
+        if hasMToonTexTransform {
+            extUsed.insert("KHR_texture_transform")
         }
         if !document.nodeConstraints.isEmpty {
             extUsed.insert("VRMC_node_constraint")
@@ -41,6 +59,18 @@ public enum VRMExporter {
                     var matExts = (mats[idx]["extensions"] as? [String: Any]) ?? [:]
                     matExts["VRMC_materials_mtoon"] = encodeMToon(mtoon)
                     mats[idx]["extensions"] = matExts
+                    if mtoon.textureScale != SIMD2<Float>(1, 1) || mtoon.textureOffset != .zero,
+                       var pbr = mats[idx]["pbrMetallicRoughness"] as? [String: Any],
+                       var baseTex = pbr["baseColorTexture"] as? [String: Any] {
+                        var texExts = (baseTex["extensions"] as? [String: Any]) ?? [:]
+                        texExts["KHR_texture_transform"] = [
+                            "offset": [mtoon.textureOffset.x, mtoon.textureOffset.y],
+                            "scale": [mtoon.textureScale.x, mtoon.textureScale.y],
+                        ]
+                        baseTex["extensions"] = texExts
+                        pbr["baseColorTexture"] = baseTex
+                        mats[idx]["pbrMetallicRoughness"] = pbr
+                    }
                 }
             }
             rootObj["materials"] = mats
@@ -69,16 +99,21 @@ public enum VRMExporter {
             "licenseUrl": doc.meta.licenseURL ?? "https://vrm.dev/licenses/1.0/",
             "allowExcessivelyViolentUsage": doc.meta.allowExcessivelyViolentUsage,
             "allowExcessivelySexualUsage": doc.meta.allowExcessivelySexualUsage,
+            "allowPoliticalOrReligiousUsage": doc.meta.allowPoliticalOrReligiousUsage,
+            "allowAntisocialOrHateUsage": doc.meta.allowAntisocialOrHateUsage,
             "allowRedistribution": doc.meta.allowRedistribution,
         ]
         if let v = doc.meta.version { meta["version"] = v }
         if let c = doc.meta.copyrightInformation { meta["copyrightInformation"] = c }
         if let ci = doc.meta.contactInformation { meta["contactInformation"] = ci }
         if !doc.meta.references.isEmpty { meta["references"] = doc.meta.references }
+        if let tpl = doc.meta.thirdPartyLicenses { meta["thirdPartyLicenses"] = tpl }
         if let thumb = doc.meta.thumbnailImageIndex { meta["thumbnailImage"] = thumb }
         if let ap = doc.meta.avatarPermission { meta["avatarPermission"] = ap }
         if let cu = doc.meta.commercialUsage { meta["commercialUsage"] = cu }
+        if let cn = doc.meta.creditNotation { meta["creditNotation"] = cn }
         if let mod = doc.meta.modification { meta["modification"] = mod }
+        if let olu = doc.meta.otherLicenseUrl { meta["otherLicenseUrl"] = olu }
 
         var humanBones: [String: Any] = [:]
         for (bone, nodeIdx) in doc.humanoid.humanBones {
@@ -160,7 +195,7 @@ public enum VRMExporter {
                 obj["extensions"] = [
                     "VRMC_springBone_extended_collider": [
                         "specVersion": "1.0",
-                        "shape": ["sphereInside": ["offset": [offset.x, offset.y, offset.z], "radius": radius]],
+                        "shape": ["sphere": ["offset": [offset.x, offset.y, offset.z], "radius": radius, "inside": true]],
                     ]
                 ]
             case .capsuleInside(let offset, let radius, let tail):
@@ -168,7 +203,7 @@ public enum VRMExporter {
                 obj["extensions"] = [
                     "VRMC_springBone_extended_collider": [
                         "specVersion": "1.0",
-                        "shape": ["capsuleInside": ["offset": [offset.x, offset.y, offset.z], "radius": radius, "tail": [tail.x, tail.y, tail.z]]],
+                        "shape": ["capsule": ["offset": [offset.x, offset.y, offset.z], "radius": radius, "tail": [tail.x, tail.y, tail.z], "inside": true]],
                     ]
                 ]
             }

@@ -152,12 +152,14 @@ public struct VRM1SpringBoneColliderShape: Sendable, Equatable, Codable {
 public struct VRM1SpringBoneSphere: Sendable, Equatable, Codable {
     public let offset: [Float]?
     public let radius: Float?
+    public let inside: Bool?
 }
 
 public struct VRM1SpringBoneCapsule: Sendable, Equatable, Codable {
     public let offset: [Float]?
     public let radius: Float?
     public let tail: [Float]?
+    public let inside: Bool?
 }
 
 public struct VRM1SpringBoneColliderGroup: Sendable, Equatable, Codable {

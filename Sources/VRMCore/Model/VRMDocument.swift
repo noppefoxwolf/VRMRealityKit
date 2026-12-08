@@ -30,14 +30,19 @@ public struct VRMMeta: Sendable, Equatable {
     public let copyrightInformation: String?
     public let contactInformation: String?
     public let references: [String]
+    public let thirdPartyLicenses: String?
     public let thumbnailImageIndex: Int?
     public let licenseURL: String?
     public let avatarPermission: String?
     public let allowExcessivelyViolentUsage: Bool
     public let allowExcessivelySexualUsage: Bool
     public let commercialUsage: String?
+    public let allowPoliticalOrReligiousUsage: Bool
+    public let allowAntisocialOrHateUsage: Bool
+    public let creditNotation: String?
     public let allowRedistribution: Bool
     public let modification: String?
+    public let otherLicenseUrl: String?
 
     public init(
         name: String,
@@ -46,14 +51,19 @@ public struct VRMMeta: Sendable, Equatable {
         copyrightInformation: String? = nil,
         contactInformation: String? = nil,
         references: [String] = [],
+        thirdPartyLicenses: String? = nil,
         thumbnailImageIndex: Int? = nil,
         licenseURL: String? = nil,
         avatarPermission: String? = nil,
         allowExcessivelyViolentUsage: Bool = false,
         allowExcessivelySexualUsage: Bool = false,
         commercialUsage: String? = nil,
+        allowPoliticalOrReligiousUsage: Bool = false,
+        allowAntisocialOrHateUsage: Bool = false,
+        creditNotation: String? = nil,
         allowRedistribution: Bool = false,
-        modification: String? = nil
+        modification: String? = nil,
+        otherLicenseUrl: String? = nil
     ) {
         self.name = name
         self.version = version
@@ -61,14 +71,19 @@ public struct VRMMeta: Sendable, Equatable {
         self.copyrightInformation = copyrightInformation
         self.contactInformation = contactInformation
         self.references = references
+        self.thirdPartyLicenses = thirdPartyLicenses
         self.thumbnailImageIndex = thumbnailImageIndex
         self.licenseURL = licenseURL
         self.avatarPermission = avatarPermission
         self.allowExcessivelyViolentUsage = allowExcessivelyViolentUsage
         self.allowExcessivelySexualUsage = allowExcessivelySexualUsage
         self.commercialUsage = commercialUsage
+        self.allowPoliticalOrReligiousUsage = allowPoliticalOrReligiousUsage
+        self.allowAntisocialOrHateUsage = allowAntisocialOrHateUsage
+        self.creditNotation = creditNotation
         self.allowRedistribution = allowRedistribution
         self.modification = modification
+        self.otherLicenseUrl = otherLicenseUrl
     }
 }
 

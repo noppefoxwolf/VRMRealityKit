@@ -50,19 +50,24 @@ public enum VRMLoaderCore {
             copyrightInformation: vrm1.meta.copyrightInformation,
             contactInformation: vrm1.meta.contactInformation,
             references: vrm1.meta.references ?? [],
+            thirdPartyLicenses: vrm1.meta.thirdPartyLicenses,
             thumbnailImageIndex: vrm1.meta.thumbnailImage,
             licenseURL: vrm1.meta.licenseUrl,
             avatarPermission: vrm1.meta.avatarPermission,
             allowExcessivelyViolentUsage: vrm1.meta.allowExcessivelyViolentUsage ?? false,
             allowExcessivelySexualUsage: vrm1.meta.allowExcessivelySexualUsage ?? false,
             commercialUsage: vrm1.meta.commercialUsage,
+            allowPoliticalOrReligiousUsage: vrm1.meta.allowPoliticalOrReligiousUsage ?? false,
+            allowAntisocialOrHateUsage: vrm1.meta.allowAntisocialOrHateUsage ?? false,
+            creditNotation: vrm1.meta.creditNotation,
             allowRedistribution: vrm1.meta.allowRedistribution ?? false,
-            modification: vrm1.meta.modification
+            modification: vrm1.meta.modification,
+            otherLicenseUrl: vrm1.meta.otherLicenseUrl
         )
 
         var boneMap: [VRMHumanoidBone: Int] = [:]
         for (name, bone) in vrm1.humanoid.humanBones {
-            if let mapped = VRMHumanoidBone(vrmName: name) {
+            if let mapped = VRMHumanoidBone(vrm1Name: name) {
                 boneMap[mapped] = bone.node
             }
         }
@@ -169,26 +174,48 @@ public enum VRMLoaderCore {
     }
 
     private static func convertVRM1SpringBone(_ sb: VRM1SpringBoneExtension) -> VRMSpringBone {
-        let colliders: [VRMSpringBoneCollider] = sb.colliders.compactMap { c in
+        var colliders: [VRMSpringBoneCollider] = []
+        var indexRemap: [Int: Int] = [:]
+        colliders.reserveCapacity(sb.colliders.count)
+
+        for (rawIdx, c) in sb.colliders.enumerated() {
+            var converted: VRMSpringBoneCollider?
             if let extRaw = c.extensions?["VRMC_springBone_extended_collider"],
                let ext = try? extRaw.decode(VRM1SpringBoneExtendedColliderExtension.self) {
                 if let plane = ext.shape.plane {
-                    return VRMSpringBoneCollider(
+                    converted = VRMSpringBoneCollider(
                         node: c.node,
                         shape: .plane(
                             offset: vec3(plane.offset, default: .zero),
                             normal: vrmNormalize(vec3(plane.normal, default: SIMD3<Float>(0, 1, 0)))
                         )
                     )
-                }
-                if let si = ext.shape.sphereInside {
-                    return VRMSpringBoneCollider(
+                } else if let extSphere = ext.shape.sphere {
+                    let offset = vec3(extSphere.offset, default: .zero)
+                    let radius = extSphere.radius ?? 0
+                    converted = VRMSpringBoneCollider(
+                        node: c.node,
+                        shape: (extSphere.inside == true)
+                            ? .sphereInside(offset: offset, radius: radius)
+                            : .sphere(offset: offset, radius: radius)
+                    )
+                } else if let extCapsule = ext.shape.capsule {
+                    let offset = vec3(extCapsule.offset, default: .zero)
+                    let radius = extCapsule.radius ?? 0
+                    let tail = vec3(extCapsule.tail, default: .zero)
+                    converted = VRMSpringBoneCollider(
+                        node: c.node,
+                        shape: (extCapsule.inside == true)
+                            ? .capsuleInside(offset: offset, radius: radius, tail: tail)
+                            : .capsule(offset: offset, radius: radius, tail: tail)
+                    )
+                } else if let si = ext.shape.sphereInside {
+                    converted = VRMSpringBoneCollider(
                         node: c.node,
                         shape: .sphereInside(offset: vec3(si.offset, default: .zero), radius: si.radius ?? 0)
                     )
-                }
-                if let ci = ext.shape.capsuleInside {
-                    return VRMSpringBoneCollider(
+                } else if let ci = ext.shape.capsuleInside {
+                    converted = VRMSpringBoneCollider(
                         node: c.node,
                         shape: .capsuleInside(
                             offset: vec3(ci.offset, default: .zero),
@@ -198,27 +225,34 @@ public enum VRMLoaderCore {
                     )
                 }
             }
-            if let sphere = c.shape.sphere {
-                return VRMSpringBoneCollider(
-                    node: c.node,
-                    shape: .sphere(offset: vec3(sphere.offset, default: .zero), radius: sphere.radius ?? 0)
-                )
-            }
-            if let capsule = c.shape.capsule {
-                return VRMSpringBoneCollider(
-                    node: c.node,
-                    shape: .capsule(
-                        offset: vec3(capsule.offset, default: .zero),
-                        radius: capsule.radius ?? 0,
-                        tail: vec3(capsule.tail, default: .zero)
+            if converted == nil {
+                if let sphere = c.shape.sphere {
+                    converted = VRMSpringBoneCollider(
+                        node: c.node,
+                        shape: .sphere(offset: vec3(sphere.offset, default: .zero), radius: sphere.radius ?? 0)
                     )
-                )
+                } else if let capsule = c.shape.capsule {
+                    converted = VRMSpringBoneCollider(
+                        node: c.node,
+                        shape: .capsule(
+                            offset: vec3(capsule.offset, default: .zero),
+                            radius: capsule.radius ?? 0,
+                            tail: vec3(capsule.tail, default: .zero)
+                        )
+                    )
+                }
             }
-            return nil
+            if let converted {
+                indexRemap[rawIdx] = colliders.count
+                colliders.append(converted)
+            }
         }
 
-        let groups = sb.colliderGroups.map {
-            VRMSpringBoneColliderGroup(name: $0.name, colliders: $0.colliders)
+        let groups = sb.colliderGroups.map { group in
+            VRMSpringBoneColliderGroup(
+                name: group.name,
+                colliders: group.colliders.compactMap { indexRemap[$0] }
+            )
         }
 
         let springs = sb.springs.map { s in
@@ -351,6 +385,41 @@ public enum VRMLoaderCore {
         let thumbnailImageIndex: Int? = m0?.texture.flatMap { texIdx in
             texIdx >= 0 && texIdx < gltf.textures.count ? gltf.textures[texIdx].source : nil
         }
+        let migratedPermission: String
+        switch m0?.allowedUserName {
+        case "Everyone": migratedPermission = "everyone"
+        case "ExplicitlyLicensedPerson": migratedPermission = "onlySeparatelyLicensedPerson"
+        default: migratedPermission = "onlyAuthor"
+        }
+
+        let migratedCommercial: String = (m0?.commercialUssageName == "Allow")
+            ? "corporation"
+            : "personalNonProfit"
+
+        let (migratedCredit, migratedRedistribution, migratedModification): (String, Bool, String)
+        switch m0?.licenseName {
+        case "CC0":
+            migratedCredit = "unnecessary"
+            migratedRedistribution = true
+            migratedModification = "allowModificationRedistribution"
+        case "CC_BY", "CC_BY_NC", "CC_BY_SA", "CC_BY_NC_SA":
+            migratedCredit = "required"
+            migratedRedistribution = true
+            migratedModification = "allowModificationRedistribution"
+        case "CC_BY_ND", "CC_BY_NC_ND":
+            migratedCredit = "required"
+            migratedRedistribution = true
+            migratedModification = "prohibited"
+        default:
+            migratedCredit = "required"
+            migratedRedistribution = false
+            migratedModification = "prohibited"
+        }
+
+        let nonEmptyOtherLicense = [m0?.otherLicenseUrl, m0?.otherPermissionUrl]
+            .compactMap { $0 }
+            .first(where: { !$0.isEmpty })
+
         let meta = VRMMeta(
             name: m0?.title ?? "Untitled VRM",
             version: m0?.version,
@@ -358,18 +427,23 @@ public enum VRMLoaderCore {
             contactInformation: m0?.contactInformation,
             references: m0?.reference.map { [$0] } ?? [],
             thumbnailImageIndex: thumbnailImageIndex,
-            licenseURL: m0?.otherLicenseUrl ?? m0?.licenseName,
-            avatarPermission: m0?.allowedUserName,
+            licenseURL: "https://vrm.dev/licenses/1.0/",
+            avatarPermission: migratedPermission,
             allowExcessivelyViolentUsage: m0?.violentUssageName == "Allow",
             allowExcessivelySexualUsage: m0?.sexualUssageName == "Allow",
-            commercialUsage: m0?.commercialUssageName,
-            allowRedistribution: m0?.licenseName != "Redistribution_Prohibited"
+            commercialUsage: migratedCommercial,
+            allowPoliticalOrReligiousUsage: false,
+            allowAntisocialOrHateUsage: false,
+            creditNotation: migratedCredit,
+            allowRedistribution: migratedRedistribution,
+            modification: migratedModification,
+            otherLicenseUrl: nonEmptyOtherLicense
         )
 
         // 2. Humanoid migration
         var boneMap: [VRMHumanoidBone: Int] = [:]
         for hb in vrm0.humanoid?.humanBones ?? [] {
-            if let bone = VRMHumanoidBone(vrmName: hb.bone) {
+            if let bone = VRMHumanoidBone(vrm0Name: hb.bone) {
                 boneMap[bone] = hb.node
             }
         }

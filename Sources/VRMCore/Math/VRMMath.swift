@@ -284,6 +284,50 @@ public struct VRMMatrix4x4: Sendable, Equatable {
         return SIMD3<Float>(r.x, r.y, r.z)
     }
 
+    /// Computes the inverse of an affine 4x4 transformation matrix (returns `.identity` if singular).
+    public var inverse: VRMMatrix4x4 {
+        let a = SIMD3<Float>(c0.x, c0.y, c0.z)
+        let b = SIMD3<Float>(c1.x, c1.y, c1.z)
+        let c = SIMD3<Float>(c2.x, c2.y, c2.z)
+        let t = SIMD3<Float>(c3.x, c3.y, c3.z)
+
+        let r0 = vrmCross(b, c)
+        let r1 = vrmCross(c, a)
+        let r2 = vrmCross(a, b)
+        let det = vrmDot(a, r0)
+        guard abs(det) > 1e-12 else { return .identity }
+        let invDet = 1.0 / det
+
+        // Rows of M3^-1 are r0*invDet, r1*invDet, r2*invDet -> transpose into columns
+        let invC0 = SIMD3<Float>(r0.x * invDet, r1.x * invDet, r2.x * invDet)
+        let invC1 = SIMD3<Float>(r0.y * invDet, r1.y * invDet, r2.y * invDet)
+        let invC2 = SIMD3<Float>(r0.z * invDet, r1.z * invDet, r2.z * invDet)
+        let invT = -(invC0 * t.x + invC1 * t.y + invC2 * t.z)
+
+        return VRMMatrix4x4(
+            c0: SIMD4<Float>(invC0.x, invC0.y, invC0.z, 0),
+            c1: SIMD4<Float>(invC1.x, invC1.y, invC1.z, 0),
+            c2: SIMD4<Float>(invC2.x, invC2.y, invC2.z, 0),
+            c3: SIMD4<Float>(invT.x, invT.y, invT.z, 1)
+        )
+    }
+
+    /// Transforms a surface normal using the inverse-transpose of the upper-left 3x3 matrix.
+    public func transformNormal(_ n: SIMD3<Float>) -> SIMD3<Float> {
+        let a = SIMD3<Float>(c0.x, c0.y, c0.z)
+        let b = SIMD3<Float>(c1.x, c1.y, c1.z)
+        let c = SIMD3<Float>(c2.x, c2.y, c2.z)
+        let r0 = vrmCross(b, c)
+        let r1 = vrmCross(c, a)
+        let r2 = vrmCross(a, b)
+        let det = vrmDot(a, r0)
+        guard abs(det) > 1e-12 else { return vrmNormalize(transformDirection(n)) }
+        let invDet = 1.0 / det
+        // Inverse-transpose columns are r0*invDet, r1*invDet, r2*invDet
+        let transformed = (r0 * n.x + r1 * n.y + r2 * n.z) * invDet
+        return vrmNormalize(transformed)
+    }
+
     /// Decomposes an affine TRS matrix into translation, rotation, and scale.
     public func decomposedTransform() -> VRMTransform {
         let t = SIMD3<Float>(c3.x, c3.y, c3.z)

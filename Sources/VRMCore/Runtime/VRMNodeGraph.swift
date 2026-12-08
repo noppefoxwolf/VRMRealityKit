@@ -90,6 +90,31 @@ public struct VRMNodeGraph: Sendable {
         }
     }
 
+    /// Updates `modelMatrices`, `worldMatrices`, and `worldRotations` only for the subtree rooted at `rootNodeIndex`.
+    public mutating func updateWorldTransforms(from rootNodeIndex: Int) {
+        guard rootNodeIndex >= 0, rootNodeIndex < nodeCount else { return }
+        let rootMatrix = VRMMatrix4x4(transform: modelRootTransform)
+        let rootRot = modelRootTransform.rotation.normalized
+
+        var stack: [Int] = [rootNodeIndex]
+        while let idx = stack.popLast() {
+            let local = localTransforms[idx]
+            let localMat = VRMMatrix4x4(transform: local)
+            if let parent = parents[idx] {
+                modelMatrices[idx] = modelMatrices[parent] * localMat
+                worldMatrices[idx] = worldMatrices[parent] * localMat
+                worldRotations[idx] = (worldRotations[parent] * local.rotation).normalized
+            } else {
+                modelMatrices[idx] = localMat
+                worldMatrices[idx] = rootMatrix * localMat
+                worldRotations[idx] = (rootRot * local.rotation).normalized
+            }
+            for child in children[idx].reversed() {
+                stack.append(child)
+            }
+        }
+    }
+
     public func worldPosition(of nodeIndex: Int) -> SIMD3<Float> {
         let c3 = worldMatrices[nodeIndex].c3
         return SIMD3<Float>(c3.x, c3.y, c3.z)

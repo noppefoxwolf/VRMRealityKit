@@ -73,7 +73,7 @@ public enum VRMHumanoidBone: String, CaseIterable, Sendable, Equatable, Hashable
     case rightLittleIntermediate
     case rightLittleDistal
 
-    /// The 17 required bones in the VRM 1.0 humanoid specification.
+    /// The 15 required bones in the VRM 1.0 humanoid specification.
     public static let requiredBones: Set<VRMHumanoidBone> = [
         .hips, .spine, .head,
         .leftUpperLeg, .leftLowerLeg, .leftFoot,
@@ -86,14 +86,31 @@ public enum VRMHumanoidBone: String, CaseIterable, Sendable, Equatable, Hashable
         Self.requiredBones.contains(self)
     }
 
-    /// Maps both VRM 1.0 and VRM 0.x humanoid bone names into the canonical `VRMHumanoidBone`.
+    /// Maps a VRM 1.0 humanoid bone name into the canonical `VRMHumanoidBone`.
+    public init?(vrm1Name: String) {
+        self.init(rawValue: vrm1Name)
+    }
+
+    /// Maps a VRM 0.x humanoid bone name into the canonical VRM 1.0 `VRMHumanoidBone`,
+    /// translating VRM 0.x thumb names (`thumbProximal` -> `thumbMetacarpal`, `thumbIntermediate` -> `thumbProximal`).
+    public init?(vrm0Name: String) {
+        switch vrm0Name {
+        case "leftThumbProximal": self = .leftThumbMetacarpal
+        case "leftThumbIntermediate": self = .leftThumbProximal
+        case "rightThumbProximal": self = .rightThumbMetacarpal
+        case "rightThumbIntermediate": self = .rightThumbProximal
+        default:
+            self.init(rawValue: vrm0Name)
+        }
+    }
+
+    /// Maps a VRM 1.0 humanoid bone name (with legacy fallback for `thumbIntermediate`).
+    /// Prefer `init?(vrm1Name:)` or `init?(vrm0Name:)` when the source VRM version is known.
     public init?(vrmName: String) {
         if let exact = VRMHumanoidBone(rawValue: vrmName) {
             self = exact
             return
         }
-        // VRM 0.x thumb naming differences: leftThumbProximal/Intermediate/Distal
-        // In VRM 0.x: thumbProximal -> thumbMetacarpal, thumbIntermediate -> thumbProximal
         switch vrmName {
         case "leftThumbIntermediate": self = .leftThumbProximal
         case "rightThumbIntermediate": self = .rightThumbProximal
