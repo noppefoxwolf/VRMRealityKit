@@ -1,3 +1,4 @@
+#if __has_include(<RealityKit/RealityKit.h>)
 #include <metal_stdlib>
 #include <RealityKit/RealityKit.h>
 
@@ -191,3 +192,5 @@ void mtoonOutlineSurfaceShader(realitykit::surface_parameters params) {
     params.surface().set_emissive_color(half3(finalOutline));
     params.surface().set_opacity(half(litColor.a));
 }
+
+#endif
