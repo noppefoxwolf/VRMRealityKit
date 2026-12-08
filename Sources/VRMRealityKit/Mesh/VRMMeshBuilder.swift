@@ -5,28 +5,43 @@ import simd
 import VRMCore
 import VRMGLTF
 
-/// Result of building a glTF mesh node for RealityKit.
+enum VRMRenderBucketCategory: Int, Hashable, Comparable, Sendable {
+    case opaqueOrMask = 0
+    case transparentWithZWrite = 1
+    case transparentOverlay = 2
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+struct VRMRenderBucketKey: Hashable, Comparable, Sendable {
+    let category: VRMRenderBucketCategory
+    let renderOrderOffset: Int
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.category != rhs.category { return lhs.category < rhs.category }
+        return lhs.renderOrderOffset < rhs.renderOrderOffset
+    }
+}
+
 @MainActor
-struct VRMBuiltMesh {
-    /// Body / primary mesh resource (`nil` only when an `.auto` skinned mesh contains exclusively head triangles).
-    let meshResource: MeshResource?
+struct VRMBuiltMeshBucket {
+    let key: VRMRenderBucketKey
+    let meshResource: MeshResource
     let materials: [any Material]
     /// Exact glTF material index corresponding 1:1 to `materials` (or `-1` for default material).
     let materialIndices: [Int]
-    let renderOrderOffsets: [Int]
-    /// Dedicated outline-only `MeshResource` & materials containing only primitives where outline is enabled.
     let outlineMeshResource: MeshResource?
     let outlineMaterials: [any Material]
     let outlineMaterialIndices: [Int]
+}
 
-    /// Head-only mesh resource split out for VRM FirstPerson `.auto` mode (hidden in `.firstPerson`, visible in `.thirdPerson`).
-    let headMeshResource: MeshResource?
-    let headMaterials: [any Material]
-    let headMaterialIndices: [Int]
-    let headRenderOrderOffsets: [Int]
-    let headOutlineMeshResource: MeshResource?
-    let headOutlineMaterials: [any Material]
-    let headOutlineMaterialIndices: [Int]
+/// Result of building a glTF mesh node for RealityKit.
+@MainActor
+struct VRMBuiltMesh {
+    /// Body / primary render buckets grouped by `(renderCategory, renderOrderOffset)`.
+    let bodyBuckets: [VRMBuiltMeshBucket]
+    /// Head-only render buckets split out for VRM FirstPerson `.auto` mode (hidden in `.firstPerson`, visible in `.thirdPerson`).
+    let headBuckets: [VRMBuiltMeshBucket]
 
     let skeleton: MeshResource.Skeleton?
     let skeletonID: String?
@@ -52,22 +67,16 @@ enum VRMMeshBuilder {
         let reader = document.bufferReader
         let convertVRM0 = document.requiresVRM0CoordinateConversion
 
-        var parts: [MeshResource.Part] = []
-        var surfaceMaterials: [any Material] = []
-        var materialIndices: [Int] = []
-        var renderOrderOffsets: [Int] = []
-
-        var outlineParts: [MeshResource.Part] = []
-        var outlineMaterials: [any Material] = []
-        var outlineMaterialIndices: [Int] = []
-
-        var headParts: [MeshResource.Part] = []
-        var headSurfaceMaterials: [any Material] = []
-        var headMaterialIndices: [Int] = []
-        var headRenderOrderOffsets: [Int] = []
-        var headOutlineParts: [MeshResource.Part] = []
-        var headOutlineMaterials: [any Material] = []
-        var headOutlineMaterialIndices: [Int] = []
+        struct BucketAccumulator {
+            var parts: [MeshResource.Part] = []
+            var materials: [any Material] = []
+            var materialIndices: [Int] = []
+            var outlineParts: [MeshResource.Part] = []
+            var outlineMaterials: [any Material] = []
+            var outlineMaterialIndices: [Int] = []
+        }
+        var bodyAccum: [VRMRenderBucketKey: BucketAccumulator] = [:]
+        var headAccum: [VRMRenderBucketKey: BucketAccumulator] = [:]
 
         var skinJointsForSplit: [Int] = []
         var skeleton: MeshResource.Skeleton?
@@ -194,7 +203,7 @@ enum VRMMeshBuilder {
                 bitangents = computed.bitangents
             }
 
-            var part = MeshResource.Part(id: "prim_\(meshIndex)_\(primIndex)", materialIndex: surfaceMaterials.count)
+            var part = MeshResource.Part(id: "prim_\(meshIndex)_\(primIndex)", materialIndex: 0)
             part.positions = MeshBuffers.Positions(positions)
             part.normals = MeshBuffers.Normals(normals)
             if let uvs {
@@ -374,60 +383,82 @@ enum VRMMeshBuilder {
                 return op
             }
 
-            func appendBodyPart(_ bodyPart: MeshResource.Part, partIndices: [UInt32]) {
-                var p = bodyPart
-                p.materialIndex = surfaceMaterials.count
-                parts.append(p)
-                surfaceMaterials.append(resolvedSurface)
-                materialIndices.append(resolvedMatIdx)
-                renderOrderOffsets.append(resolvedOrder)
-                if let outlineMat = resolvedOutline,
-                   let op = makeMaskedOutlinePart(
-                       from: p,
-                       sourceIndices: partIndices,
-                       id: "outline_\(meshIndex)_\(primIndex)",
-                       materialIndex: outlineMaterials.count
-                   ) {
-                    outlineParts.append(op)
-                    outlineMaterials.append(outlineMat)
-                    outlineMaterialIndices.append(resolvedMatIdx)
+            let bucketKey: VRMRenderBucketKey = {
+                guard resolvedMatIdx >= 0, resolvedMatIdx < document.materials.count else {
+                    return VRMRenderBucketKey(category: .opaqueOrMask, renderOrderOffset: 0)
                 }
-            }
+                switch document.materials[resolvedMatIdx] {
+                case .mtoon(let m) where m.alphaMode == .blend:
+                    let cat: VRMRenderBucketCategory = m.transparentWithZWrite ? .transparentWithZWrite : .transparentOverlay
+                    return VRMRenderBucketKey(category: cat, renderOrderOffset: resolvedOrder)
+                case .pbr(let s) where s.alphaMode == .blend,
+                     .unlit(let s) where s.alphaMode == .blend:
+                    let cat: VRMRenderBucketCategory = s.transparentWithZWrite ? .transparentWithZWrite : .transparentOverlay
+                    return VRMRenderBucketKey(category: cat, renderOrderOffset: resolvedOrder)
+                default:
+                    return VRMRenderBucketKey(category: .opaqueOrMask, renderOrderOffset: 0)
+                }
+            }()
 
-            func appendHeadPart(_ headPart: MeshResource.Part, partIndices: [UInt32]) {
-                var p = headPart
-                p.id = "head_prim_\(meshIndex)_\(primIndex)"
-                p.materialIndex = headSurfaceMaterials.count
-                headParts.append(p)
-                headSurfaceMaterials.append(resolvedSurface)
-                headMaterialIndices.append(resolvedMatIdx)
-                headRenderOrderOffsets.append(resolvedOrder)
+            func appendToBucket(
+                _ dict: inout [VRMRenderBucketKey: BucketAccumulator],
+                part sourcePart: MeshResource.Part,
+                partIndices: [UInt32],
+                partID: String,
+                outlineID: String
+            ) {
+                var acc = dict[bucketKey] ?? BucketAccumulator()
+                var p = sourcePart
+                p.id = partID
+                p.materialIndex = acc.materials.count
+                acc.parts.append(p)
+                acc.materials.append(resolvedSurface)
+                acc.materialIndices.append(resolvedMatIdx)
                 if let outlineMat = resolvedOutline,
                    let op = makeMaskedOutlinePart(
                        from: p,
                        sourceIndices: partIndices,
-                       id: "head_outline_\(meshIndex)_\(primIndex)",
-                       materialIndex: headOutlineMaterials.count
+                       id: outlineID,
+                       materialIndex: acc.outlineMaterials.count
                    ) {
-                    headOutlineParts.append(op)
-                    headOutlineMaterials.append(outlineMat)
-                    headOutlineMaterialIndices.append(resolvedMatIdx)
+                    acc.outlineParts.append(op)
+                    acc.outlineMaterials.append(outlineMat)
+                    acc.outlineMaterialIndices.append(resolvedMatIdx)
                 }
+                dict[bucketKey] = acc
             }
 
             if let split = fpSplitResult {
                 if !split.bodyIndices.isEmpty {
                     var bodyPart = part
                     bodyPart.triangleIndices = MeshBuffers.TriangleIndices(split.bodyIndices)
-                    appendBodyPart(bodyPart, partIndices: split.bodyIndices)
+                    appendToBucket(
+                        &bodyAccum,
+                        part: bodyPart,
+                        partIndices: split.bodyIndices,
+                        partID: "prim_\(meshIndex)_\(primIndex)",
+                        outlineID: "outline_\(meshIndex)_\(primIndex)"
+                    )
                 }
                 if !split.headIndices.isEmpty {
                     var headPart = part
                     headPart.triangleIndices = MeshBuffers.TriangleIndices(split.headIndices)
-                    appendHeadPart(headPart, partIndices: split.headIndices)
+                    appendToBucket(
+                        &headAccum,
+                        part: headPart,
+                        partIndices: split.headIndices,
+                        partID: "head_prim_\(meshIndex)_\(primIndex)",
+                        outlineID: "head_outline_\(meshIndex)_\(primIndex)"
+                    )
                 }
             } else {
-                appendBodyPart(part, partIndices: indices)
+                appendToBucket(
+                    &bodyAccum,
+                    part: part,
+                    partIndices: indices,
+                    partID: "prim_\(meshIndex)_\(primIndex)",
+                    outlineID: "outline_\(meshIndex)_\(primIndex)"
+                )
             }
         }
 
@@ -443,26 +474,35 @@ enum VRMMeshBuilder {
             return try MeshResource.generate(from: c)
         }
 
-        let meshResource = try generateMeshResource(idSuffix: "", parts: parts)
-        let outlineMeshResource = try generateMeshResource(idSuffix: "_outline", parts: outlineParts)
-        let headMeshResource = try generateMeshResource(idSuffix: "_head", parts: headParts)
-        let headOutlineMeshResource = try generateMeshResource(idSuffix: "_head_outline", parts: headOutlineParts)
+        func finalizeBuckets(
+            _ dict: [VRMRenderBucketKey: BucketAccumulator],
+            prefix: String
+        ) throws -> [VRMBuiltMeshBucket] {
+            var out: [VRMBuiltMeshBucket] = []
+            for (idx, key) in dict.keys.sorted().enumerated() {
+                guard let acc = dict[key],
+                      let meshRes = try generateMeshResource(idSuffix: "\(prefix)_b\(idx)", parts: acc.parts)
+                else { continue }
+                let outlineRes = try generateMeshResource(idSuffix: "\(prefix)_b\(idx)_outline", parts: acc.outlineParts)
+                out.append(VRMBuiltMeshBucket(
+                    key: key,
+                    meshResource: meshRes,
+                    materials: acc.materials,
+                    materialIndices: acc.materialIndices,
+                    outlineMeshResource: outlineRes,
+                    outlineMaterials: acc.outlineMaterials,
+                    outlineMaterialIndices: acc.outlineMaterialIndices
+                ))
+            }
+            return out
+        }
+
+        let bodyBuckets = try finalizeBuckets(bodyAccum, prefix: "")
+        let headBuckets = try finalizeBuckets(headAccum, prefix: "_head")
 
         return VRMBuiltMesh(
-            meshResource: meshResource,
-            materials: surfaceMaterials,
-            materialIndices: materialIndices,
-            renderOrderOffsets: renderOrderOffsets,
-            outlineMeshResource: outlineMeshResource,
-            outlineMaterials: outlineMaterials,
-            outlineMaterialIndices: outlineMaterialIndices,
-            headMeshResource: headMeshResource,
-            headMaterials: headSurfaceMaterials,
-            headMaterialIndices: headMaterialIndices,
-            headRenderOrderOffsets: headRenderOrderOffsets,
-            headOutlineMeshResource: headOutlineMeshResource,
-            headOutlineMaterials: headOutlineMaterials,
-            headOutlineMaterialIndices: headOutlineMaterialIndices,
+            bodyBuckets: bodyBuckets,
+            headBuckets: headBuckets,
             skeleton: skeleton,
             skeletonID: skeletonID,
             jointNodeIndices: jointNodeIndices,
