@@ -358,10 +358,35 @@ public enum VRMSpringBoneColliderShape: Sendable, Equatable {
 public struct VRMExternalSpringBoneCollider: Sendable, Equatable, Identifiable {
     public let id: String
     public var shape: VRMSpringBoneColliderShape
+    /// Optional set of spring names this collider applies to (`nil` = no name restriction).
+    public var targetSpringNames: Set<String>?
+    /// Optional set of spring indices this collider applies to (`nil` = no index restriction).
+    public var targetSpringIndices: Set<Int>?
 
-    public init(id: String, shape: VRMSpringBoneColliderShape) {
+    public init(
+        id: String,
+        shape: VRMSpringBoneColliderShape,
+        targetSpringNames: Set<String>? = nil,
+        targetSpringIndices: Set<Int>? = nil
+    ) {
         self.id = id
         self.shape = shape
+        self.targetSpringNames = targetSpringNames
+        self.targetSpringIndices = targetSpringIndices
+    }
+
+    /// Returns `true` when this external collider should affect the given spring chain.
+    public func applies(toSpringIndex index: Int, name: String?) -> Bool {
+        if targetSpringNames == nil && targetSpringIndices == nil {
+            return true
+        }
+        if let indices = targetSpringIndices, indices.contains(index) {
+            return true
+        }
+        if let names = targetSpringNames, let name, names.contains(name) {
+            return true
+        }
+        return false
     }
 }
 
@@ -609,6 +634,7 @@ public struct VRMStandardMaterial: Sendable, Equatable {
     public let emissiveTextureIndex: Int?
     public let emissiveStrength: Float
     public let isUnlit: Bool
+    public let transparentWithZWrite: Bool
     public let textureScale: SIMD2<Float>
     public let textureOffset: SIMD2<Float>
     public let textureRotation: Float
@@ -631,6 +657,7 @@ public struct VRMStandardMaterial: Sendable, Equatable {
         emissiveTextureIndex: Int? = nil,
         emissiveStrength: Float = 1.0,
         isUnlit: Bool = false,
+        transparentWithZWrite: Bool = false,
         textureScale: SIMD2<Float> = SIMD2<Float>(1, 1),
         textureOffset: SIMD2<Float> = .zero,
         textureRotation: Float = 0.0
@@ -652,6 +679,7 @@ public struct VRMStandardMaterial: Sendable, Equatable {
         self.emissiveTextureIndex = emissiveTextureIndex
         self.emissiveStrength = emissiveStrength
         self.isUnlit = isUnlit
+        self.transparentWithZWrite = transparentWithZWrite
         self.textureScale = textureScale
         self.textureOffset = textureOffset
         self.textureRotation = textureRotation

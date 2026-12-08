@@ -88,8 +88,179 @@ public enum VRMExporter {
             rootObj["nodes"] = nodes
         }
 
+        var outputBinary = document.binaryChunk
+        if document.requiresVRM0CoordinateConversion {
+            rebakeVRM0CoordinatesToVRM1(document: document, rootObj: &rootObj, binaryChunk: &outputBinary)
+        }
+
         let jsonData = try JSONSerialization.data(withJSONObject: rootObj, options: [.sortedKeys])
-        return GLBWriter.write(json: jsonData, binary: document.binaryChunk)
+        return GLBWriter.write(json: jsonData, binary: outputBinary)
+    }
+
+    /// Re-bakes VRM 0.x (-Z forward) node transforms, vertex positions/normals/tangents,
+    /// morph target deltas, and skin inverse bind matrices into VRM 1.0 (+Z forward) coordinates.
+    private static func rebakeVRM0CoordinatesToVRM1(
+        document: VRMDocument,
+        rootObj: inout [String: Any],
+        binaryChunk: inout Data?
+    ) {
+        // 1. Re-bake node transforms
+        if var nodes = rootObj["nodes"] as? [[String: Any]] {
+            for idx in 0..<min(nodes.count, document.gltf.nodes.count) {
+                let gltfNode = document.gltf.nodes[idx]
+                if let mat = gltfNode.matrix, mat.count == 16 {
+                    let converted = VRMCoordinateConverter.convertVRM0MatrixToVRM1(VRMMatrix4x4(columnMajor: mat))
+                    nodes[idx]["matrix"] = converted.columnMajorArray
+                } else {
+                    if let t = gltfNode.translation, t.count >= 3 {
+                        let ct = VRMCoordinateConverter.convertVRM0PositionToVRM1(SIMD3<Float>(t[0], t[1], t[2]))
+                        nodes[idx]["translation"] = [ct.x, ct.y, ct.z]
+                    }
+                    if let r = gltfNode.rotation, r.count >= 4 {
+                        let cr = VRMCoordinateConverter.convertVRM0RotationToVRM1(VRMQuaternion(array: r))
+                        nodes[idx]["rotation"] = [cr.x, cr.y, cr.z, cr.w]
+                    }
+                }
+            }
+            rootObj["nodes"] = nodes
+        }
+
+        guard var bin = binaryChunk else { return }
+        let gltf = document.gltf
+
+        var vec3Accessors = Set<Int>()
+        var vec4TangentAccessors = Set<Int>()
+        var mat4Accessors = Set<Int>()
+
+        for mesh in gltf.meshes {
+            for prim in mesh.primitives {
+                if let p = prim.attributes["POSITION"] { vec3Accessors.insert(p) }
+                if let n = prim.attributes["NORMAL"] { vec3Accessors.insert(n) }
+                if let t = prim.attributes["TANGENT"] { vec4TangentAccessors.insert(t) }
+                for target in prim.targets {
+                    if let dp = target["POSITION"] { vec3Accessors.insert(dp) }
+                    if let dn = target["NORMAL"] { vec3Accessors.insert(dn) }
+                    if let dt = target["TANGENT"] { vec3Accessors.insert(dt) }
+                }
+            }
+        }
+        for skin in gltf.skins {
+            if let ibm = skin.inverseBindMatrices {
+                mat4Accessors.insert(ibm)
+            }
+        }
+
+        func readFloatLE(_ data: Data, at offset: Int) -> Float {
+            let b0 = UInt32(data[offset])
+            let b1 = UInt32(data[offset + 1]) << 8
+            let b2 = UInt32(data[offset + 2]) << 16
+            let b3 = UInt32(data[offset + 3]) << 24
+            return Float(bitPattern: b0 | b1 | b2 | b3)
+        }
+
+        func writeFloatLE(_ value: Float, to data: inout Data, at offset: Int) {
+            let bits = value.bitPattern
+            data[offset] = UInt8(bits & 0xFF)
+            data[offset + 1] = UInt8((bits >> 8) & 0xFF)
+            data[offset + 2] = UInt8((bits >> 16) & 0xFF)
+            data[offset + 3] = UInt8((bits >> 24) & 0xFF)
+        }
+
+        var accessorsJSON = rootObj["accessors"] as? [[String: Any]]
+
+        // 2. Flip X & Z on VEC3 Float32 accessors (positions, normals, morph deltas)
+        for accIdx in vec3Accessors {
+            guard accIdx >= 0, accIdx < gltf.accessors.count else { continue }
+            let acc = gltf.accessors[accIdx]
+            guard acc.componentType == .float, acc.type == .vec3 else { continue }
+
+            var minVal = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+            var maxVal = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+            var updatedBounds = false
+
+            if let bvIdx = acc.bufferView, bvIdx >= 0, bvIdx < gltf.bufferViews.count {
+                let bv = gltf.bufferViews[bvIdx]
+                let stride = bv.byteStride ?? 12
+                let base = bv.byteOffset + acc.byteOffset
+                for i in 0..<acc.count {
+                    let off = base + i * stride
+                    guard off >= 0, off + 12 <= bin.count else { continue }
+                    let x = -readFloatLE(bin, at: off)
+                    let y = readFloatLE(bin, at: off + 4)
+                    let z = -readFloatLE(bin, at: off + 8)
+                    writeFloatLE(x, to: &bin, at: off)
+                    writeFloatLE(z, to: &bin, at: off + 8)
+                    minVal = SIMD3<Float>(min(minVal.x, x), min(minVal.y, y), min(minVal.z, z))
+                    maxVal = SIMD3<Float>(max(maxVal.x, x), max(maxVal.y, y), max(maxVal.z, z))
+                    updatedBounds = true
+                }
+            }
+            if let sparse = acc.sparse, sparse.count > 0,
+               sparse.values.bufferView >= 0, sparse.values.bufferView < gltf.bufferViews.count {
+                let bv = gltf.bufferViews[sparse.values.bufferView]
+                let base = bv.byteOffset + sparse.values.byteOffset
+                for i in 0..<sparse.count {
+                    let off = base + i * 12
+                    guard off >= 0, off + 12 <= bin.count else { continue }
+                    let x = -readFloatLE(bin, at: off)
+                    let z = -readFloatLE(bin, at: off + 8)
+                    writeFloatLE(x, to: &bin, at: off)
+                    writeFloatLE(z, to: &bin, at: off + 8)
+                }
+            }
+            if updatedBounds, var accs = accessorsJSON, accIdx < accs.count {
+                accs[accIdx]["min"] = [minVal.x, minVal.y, minVal.z]
+                accs[accIdx]["max"] = [maxVal.x, maxVal.y, maxVal.z]
+                accessorsJSON = accs
+            }
+        }
+
+        // 3. Flip X & Z on VEC4 Float32 TANGENT accessors (preserving handedness W)
+        for accIdx in vec4TangentAccessors {
+            guard accIdx >= 0, accIdx < gltf.accessors.count else { continue }
+            let acc = gltf.accessors[accIdx]
+            guard acc.componentType == .float, acc.type == .vec4,
+                  let bvIdx = acc.bufferView, bvIdx >= 0, bvIdx < gltf.bufferViews.count
+            else { continue }
+            let bv = gltf.bufferViews[bvIdx]
+            let stride = bv.byteStride ?? 16
+            let base = bv.byteOffset + acc.byteOffset
+            for i in 0..<acc.count {
+                let off = base + i * stride
+                guard off >= 0, off + 16 <= bin.count else { continue }
+                writeFloatLE(-readFloatLE(bin, at: off), to: &bin, at: off)
+                writeFloatLE(-readFloatLE(bin, at: off + 8), to: &bin, at: off + 8)
+            }
+        }
+
+        // 4. Convert MAT4 Float32 inverseBindMatrices via R_y(180) * M * R_y(180)
+        for accIdx in mat4Accessors {
+            guard accIdx >= 0, accIdx < gltf.accessors.count else { continue }
+            let acc = gltf.accessors[accIdx]
+            guard acc.componentType == .float, acc.type == .mat4,
+                  let bvIdx = acc.bufferView, bvIdx >= 0, bvIdx < gltf.bufferViews.count
+            else { continue }
+            let bv = gltf.bufferViews[bvIdx]
+            let stride = bv.byteStride ?? 64
+            let base = bv.byteOffset + acc.byteOffset
+            for i in 0..<acc.count {
+                let off = base + i * stride
+                guard off >= 0, off + 64 <= bin.count else { continue }
+                var elems = [Float](repeating: 0, count: 16)
+                for k in 0..<16 {
+                    elems[k] = readFloatLE(bin, at: off + k * 4)
+                }
+                let converted = VRMCoordinateConverter.convertVRM0MatrixToVRM1(VRMMatrix4x4(columnMajor: elems)).columnMajorArray
+                for k in 0..<16 {
+                    writeFloatLE(converted[k], to: &bin, at: off + k * 4)
+                }
+            }
+        }
+
+        if let accs = accessorsJSON {
+            rootObj["accessors"] = accs
+        }
+        binaryChunk = bin
     }
 
     private static func encodeVRMCVRM(_ doc: VRMDocument) -> [String: Any] {

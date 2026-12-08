@@ -652,6 +652,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
         } else if std.alphaMode == .mask {
             mat.opacityThreshold = std.alphaCutoff
         }
+        mat.writesDepth = (std.alphaMode != .blend) || std.transparentWithZWrite
         return mat
     }
 
@@ -719,41 +720,148 @@ enum VRMMaterialRuntimeUpdater {
     static func applyColorOverrides(
         _ overrides: [VRMMaterialColorOverride],
         to material: any Material,
-        baseMaterial: VRMMaterial
+        baseMaterial: VRMMaterial,
+        textures: VRMTextureCache? = nil,
+        isOutline: Bool = false
     ) -> any Material {
         let baseColor: SIMD4<Float>
+        let baseEmissive: SIMD3<Float>
+        let baseShade: SIMD3<Float>
+        let baseMatcap: SIMD3<Float>
+        let baseRim: SIMD3<Float>
+        let baseOutline: SIMD3<Float>
+        let mtoonRef: VRMMToonMaterial?
+
         switch baseMaterial {
-        case .mtoon(let m): baseColor = m.baseColorFactor
-        case .pbr(let s), .unlit(let s): baseColor = s.baseColorFactor
+        case .mtoon(let m):
+            baseColor = m.baseColorFactor
+            baseEmissive = m.emissiveFactor * m.emissiveStrength
+            baseShade = m.shadeColorFactor
+            baseMatcap = m.matcapFactor
+            baseRim = m.parametricRimColorFactor
+            baseOutline = m.outlineColorFactor
+            mtoonRef = m
+        case .pbr(let s), .unlit(let s):
+            baseColor = s.baseColorFactor
+            baseEmissive = s.emissiveFactor * s.emissiveStrength
+            baseShade = .zero
+            baseMatcap = .zero
+            baseRim = .zero
+            baseOutline = .zero
+            mtoonRef = nil
         }
 
         // Accumulate deltas per VRMC_vrm-1.0: Base + sum((Target - Base) * Weight)
-        var colorDelta = SIMD4<Float>.zero
-        var hasColorOverride = false
-        for override in overrides where override.type == .color {
+        var colorDelta = SIMD4<Float>.zero; var hasColor = false
+        var emissiveDelta = SIMD3<Float>.zero; var hasEmissive = false
+        var shadeDelta = SIMD3<Float>.zero; var hasShade = false
+        var matcapDelta = SIMD3<Float>.zero; var hasMatcap = false
+        var rimDelta = SIMD3<Float>.zero; var hasRim = false
+        var outlineDelta = SIMD3<Float>.zero; var hasOutline = false
+
+        for override in overrides {
             let w = min(max(override.weight, 0), 1)
             guard w > 0 else { continue }
-            colorDelta += (override.targetValue - baseColor) * w
-            hasColorOverride = true
+            let t3 = SIMD3<Float>(override.targetValue.x, override.targetValue.y, override.targetValue.z)
+            switch override.type {
+            case .color:
+                colorDelta += (override.targetValue - baseColor) * w
+                hasColor = true
+            case .emissionColor:
+                emissiveDelta += (t3 - baseEmissive) * w
+                hasEmissive = true
+            case .shadeColor:
+                shadeDelta += (t3 - baseShade) * w
+                hasShade = true
+            case .matcapColor:
+                matcapDelta += (t3 - baseMatcap) * w
+                hasMatcap = true
+            case .rimColor:
+                rimDelta += (t3 - baseRim) * w
+                hasRim = true
+            case .outlineColor:
+                outlineDelta += (t3 - baseOutline) * w
+                hasOutline = true
+            }
         }
-        guard hasColorOverride else { return material }
 
-        let blended = baseColor + colorDelta
-        let tint = VRMDefaultMaterialProvider.colorFromSIMD4(blended)
+        guard hasColor || hasEmissive || hasShade || hasMatcap || hasRim || hasOutline else {
+            return material
+        }
 
         #if !os(visionOS) && canImport(Metal)
         if var custom = material as? CustomMaterial {
-            custom.baseColor.tint = tint
+            if isOutline {
+                if hasColor {
+                    custom.baseColor.tint = VRMDefaultMaterialProvider.colorFromSIMD4(baseColor + colorDelta)
+                }
+                if hasOutline, let textures {
+                    let c = baseOutline + outlineDelta
+                    if let tex = textures.solidColorTexture(rgba: SIMD4<Float>(c.x, c.y, c.z, 1.0)) {
+                        custom.custom.texture = CustomMaterial.Texture(tex)
+                    }
+                }
+                return custom
+            }
+
+            if hasColor {
+                custom.baseColor.tint = VRMDefaultMaterialProvider.colorFromSIMD4(baseColor + colorDelta)
+            }
+            if hasEmissive {
+                let c = baseEmissive + emissiveDelta
+                custom.emissiveColor = CustomMaterial.EmissiveColor(
+                    color: VRMDefaultMaterialProvider.colorFromSIMD4(SIMD4<Float>(c.x, c.y, c.z, 1.0)),
+                    texture: custom.emissiveColor.texture
+                )
+            }
+            if hasShade, let mtoon = mtoonRef, let textures {
+                let c = baseShade + shadeDelta
+                let tex = mtoon.shadeMultiplyTextureIndex != nil
+                    ? textures.tintedTexture(at: mtoon.shadeMultiplyTextureIndex, factor: c)
+                    : textures.solidColorTexture(rgba: SIMD4<Float>(c.x, c.y, c.z, 1.0))
+                if let tex {
+                    custom.custom.texture = CustomMaterial.Texture(tex)
+                }
+            }
+            if hasMatcap, let mtoon = mtoonRef, let textures {
+                let c = baseMatcap + matcapDelta
+                let tex = mtoon.matcapTextureIndex != nil
+                    ? textures.tintedTexture(at: mtoon.matcapTextureIndex, factor: c)
+                    : textures.solidColorTexture(rgba: SIMD4<Float>(c.x, c.y, c.z, 1.0))
+                if let tex {
+                    custom.specular = CustomMaterial.Specular(scale: custom.specular.scale, texture: .init(tex))
+                }
+            }
+            if hasRim, let mtoon = mtoonRef, let textures {
+                let c = baseRim + rimDelta
+                let tex = mtoon.rimMultiplyTextureIndex != nil
+                    ? textures.tintedTexture(at: mtoon.rimMultiplyTextureIndex, factor: c)
+                    : textures.solidColorTexture(rgba: SIMD4<Float>(c.x, c.y, c.z, 1.0))
+                if let tex {
+                    custom.roughness = CustomMaterial.Roughness(scale: custom.roughness.scale, texture: .init(tex))
+                }
+            }
             return custom
         }
         #endif
 
         if var pbr = material as? PhysicallyBasedMaterial {
-            pbr.baseColor.tint = tint
+            if hasColor {
+                pbr.baseColor.tint = VRMDefaultMaterialProvider.colorFromSIMD4(baseColor + colorDelta)
+            }
+            if hasEmissive {
+                let c = baseEmissive + emissiveDelta
+                pbr.emissiveColor = PhysicallyBasedMaterial.EmissiveColor(
+                    color: VRMDefaultMaterialProvider.colorFromSIMD4(SIMD4<Float>(c.x, c.y, c.z, 1.0)),
+                    texture: pbr.emissiveColor.texture
+                )
+            }
             return pbr
         }
         if var unlit = material as? UnlitMaterial {
-            unlit.color.tint = tint
+            if hasColor {
+                unlit.color.tint = VRMDefaultMaterialProvider.colorFromSIMD4(baseColor + colorDelta)
+            }
             return unlit
         }
         return material

@@ -16,14 +16,24 @@ public struct VRMSpringBoneColliderEntityComponent: Component, Sendable, Equatab
     /// Collider shape defined in the owning `Entity`'s local coordinate space.
     public var shape: VRMSpringBoneColliderShape
 
+    /// Optional set of spring names this collider affects (`nil` = all springs).
+    public var targetSpringNames: Set<String>?
+
+    /// Optional set of spring indices this collider affects (`nil` = all springs).
+    public var targetSpringIndices: Set<Int>?
+
     public init(
         id: String = UUID().uuidString,
         isEnabled: Bool = true,
-        shape: VRMSpringBoneColliderShape
+        shape: VRMSpringBoneColliderShape,
+        targetSpringNames: Set<String>? = nil,
+        targetSpringIndices: Set<Int>? = nil
     ) {
         self.id = id
         self.isEnabled = isEnabled
         self.shape = shape
+        self.targetSpringNames = targetSpringNames
+        self.targetSpringIndices = targetSpringIndices
     }
 
     /// Creates a local-space sphere collider component.

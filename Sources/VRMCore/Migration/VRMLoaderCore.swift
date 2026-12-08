@@ -882,6 +882,52 @@ public enum VRMLoaderCore {
                 return convertVRM1Material(gltfMat)
             }
             let p = props[idx]
+            if p.shader == "VRM/UnlitTexture"
+                || p.shader == "VRM/UnlitCutout"
+                || p.shader == "VRM/UnlitTransparent"
+                || p.shader == "VRM/UnlitTransparentZWrite" {
+                let alphaMode: GLTFAlphaMode
+                let zWrite: Bool
+                switch p.shader {
+                case "VRM/UnlitCutout":
+                    alphaMode = .mask
+                    zWrite = false
+                case "VRM/UnlitTransparent":
+                    alphaMode = .blend
+                    zWrite = false
+                case "VRM/UnlitTransparentZWrite":
+                    alphaMode = .blend
+                    zWrite = true
+                default:
+                    alphaMode = .opaque
+                    zWrite = false
+                }
+                let baseColor = vec4(
+                    p.vectorProperties["_Color"],
+                    default: vec4(gltfMat.pbrMetallicRoughness?.baseColorFactor, default: SIMD4<Float>(1, 1, 1, 1))
+                )
+                let mainTexST = p.vectorProperties["_MainTex"]
+                let uvScale = (mainTexST != nil && mainTexST!.count >= 4) ? SIMD2<Float>(mainTexST![0], mainTexST![1]) : SIMD2<Float>(1, 1)
+                let uvOffset = (mainTexST != nil && mainTexST!.count >= 4)
+                    ? SIMD2<Float>(mainTexST![2], 1.0 - mainTexST![3] - uvScale.y)
+                    : .zero
+                let cullMode = Int(p.floatProperties["_CullMode"] ?? 2)
+                return .unlit(VRMStandardMaterial(
+                    name: p.name ?? gltfMat.name,
+                    alphaMode: alphaMode,
+                    alphaCutoff: p.floatProperties["_Cutoff"] ?? gltfMat.alphaCutoff,
+                    doubleSided: (cullMode == 0) || gltfMat.doubleSided,
+                    baseColorFactor: baseColor,
+                    baseColorTextureIndex: p.textureProperties["_MainTex"] ?? gltfMat.pbrMetallicRoughness?.baseColorTexture?.index,
+                    emissiveFactor: vec3(gltfMat.emissiveFactor, default: .zero),
+                    emissiveTextureIndex: gltfMat.emissiveTexture?.index,
+                    emissiveStrength: gltfMat.emissiveStrength,
+                    isUnlit: true,
+                    transparentWithZWrite: zWrite,
+                    textureScale: uvScale,
+                    textureOffset: uvOffset
+                ))
+            }
             guard p.shader == "VRM/MToon" else {
                 return convertVRM1Material(gltfMat)
             }

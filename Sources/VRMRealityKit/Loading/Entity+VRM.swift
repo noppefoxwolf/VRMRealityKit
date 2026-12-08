@@ -302,6 +302,16 @@ public extension Entity {
                             morphTargetNames: built.morphTargetNames
                         ))
                     }
+                    let outlineMatIndices = materialIndices.filter { idx in
+                        idx >= 0 && idx < builtMaterials.count && builtMaterials[idx].outline != nil
+                    }
+                    materialBindings.append(VRMMaterialSlotBinding(
+                        nodeIndex: nodeIdx,
+                        role: outlineRole,
+                        entity: outlineEntity,
+                        materialIndices: outlineMatIndices,
+                        baseMaterials: outlineMaterials
+                    ))
                     modelEntity.addChild(outlineEntity)
                 }
 
@@ -377,6 +387,7 @@ public extension Entity {
             ownerEntity: rootEntity,
             document: document,
             pipeline: pipeline,
+            textures: textureCache,
             nodeEntities: nodeEntities,
             skinnedBindings: skinnedBindings,
             morphBindings: morphBindings,

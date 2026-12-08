@@ -41,13 +41,15 @@ public struct VRMSpringBoneRuntime: Sendable {
     }
 
     private struct SpringChainState: Sendable {
+        let springIndex: Int
+        let springName: String?
         let centerNode: Int?
         let colliderIndices: [Int]
         let rootDepth: Int
         var joints: [JointState]
     }
 
-    public let springBone: VRMSpringBone
+    public private(set) var springBone: VRMSpringBone
     public var configuration: VRMSpringBoneConfiguration
     /// Dynamic world-space colliders applied to all springs at runtime (e.g., VR hands).
     public private(set) var externalColliders: [String: VRMExternalSpringBoneCollider] = [:]
@@ -76,6 +78,13 @@ public struct VRMSpringBoneRuntime: Sendable {
     }
 
     public mutating func reset(graph: VRMNodeGraph) {
+        self.chains = Self.buildChains(from: springBone, graph: graph)
+    }
+
+    /// Replaces the SpringBone definition at runtime and rebuilds all Verlet chains
+    /// (equivalent to UniVRM's `ReconstructSpringBone`).
+    public mutating func reconstruct(springBone: VRMSpringBone, graph: VRMNodeGraph) {
+        self.springBone = springBone
         self.chains = Self.buildChains(from: springBone, graph: graph)
     }
 
@@ -141,7 +150,9 @@ public struct VRMSpringBoneRuntime: Sendable {
                         colliderMatrix: graph.worldMatrices[collider.node]
                     )
                 }
-                for extCol in externalColliders.values {
+                let sIndex = chains[chainIdx].springIndex
+                let sName = chains[chainIdx].springName
+                for extCol in externalColliders.values where extCol.applies(toSpringIndex: sIndex, name: sName) {
                     nextTail = resolveCollisionShape(
                         tail: nextTail,
                         head: headWorld,
@@ -283,7 +294,7 @@ public struct VRMSpringBoneRuntime: Sendable {
 
     private static func buildChains(from springBone: VRMSpringBone, graph: VRMNodeGraph) -> [SpringChainState] {
         var result: [SpringChainState] = []
-        for spring in springBone.springs {
+        for (springIdx, spring) in springBone.springs.enumerated() {
             guard !spring.joints.isEmpty else { continue }
             var colliderIndices: [Int] = []
             for groupIdx in spring.colliderGroups {
@@ -341,6 +352,8 @@ public struct VRMSpringBoneRuntime: Sendable {
             if !jointStates.isEmpty {
                 let rootDepth = ancestorDepth(of: jointStates[0].joint.node, parents: graph.parents)
                 result.append(SpringChainState(
+                    springIndex: springIdx,
+                    springName: spring.name,
                     centerNode: spring.center,
                     colliderIndices: colliderIndices,
                     rootDepth: rootDepth,

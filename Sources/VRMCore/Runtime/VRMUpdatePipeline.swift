@@ -82,6 +82,12 @@ public struct VRMUpdatePipeline: Sendable {
         springBone.reset(graph: nodeGraph)
     }
 
+    /// Reconstructs SpringBone chains at runtime from a new `VRMSpringBone` definition.
+    public mutating func reconstructSpringBones(_ newSpringBone: VRMSpringBone) {
+        nodeGraph.updateWorldTransforms()
+        springBone.reconstruct(springBone: newSpringBone, graph: nodeGraph)
+    }
+
     /// Advances all VRM subsystems by `deltaTime` seconds.
     ///
     /// - Parameters:

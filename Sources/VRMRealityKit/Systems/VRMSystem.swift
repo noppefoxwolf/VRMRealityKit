@@ -80,6 +80,7 @@ final class VRMRuntimeState {
     weak var ownerEntity: Entity?
     let document: VRMDocument
     var pipeline: VRMUpdatePipeline
+    let textures: VRMTextureCache
     var animationPlayer = VRMAnimationPlayer()
 
     let nodeEntities: [Int: Entity]
@@ -102,6 +103,7 @@ final class VRMRuntimeState {
         ownerEntity: Entity,
         document: VRMDocument,
         pipeline: VRMUpdatePipeline,
+        textures: VRMTextureCache,
         nodeEntities: [Int: Entity],
         skinnedBindings: [VRMSkinnedMeshBinding],
         morphBindings: [VRMMorphMeshBinding],
@@ -112,6 +114,7 @@ final class VRMRuntimeState {
         self.ownerEntity = ownerEntity
         self.document = document
         self.pipeline = pipeline
+        self.textures = textures
         self.nodeEntities = nodeEntities
         self.skinnedBindings = skinnedBindings
         self.morphBindings = morphBindings
@@ -194,6 +197,7 @@ final class VRMRuntimeState {
             ownerEntity: clonedRoot,
             document: document,
             pipeline: freshPipeline,
+            textures: textures,
             nodeEntities: clonedNodes,
             skinnedBindings: reboundSkinned,
             morphBindings: reboundMorph,
@@ -412,10 +416,13 @@ final class VRMRuntimeState {
                 guard matIdx >= 0, matIdx < document.materials.count else { continue }
                 let slotOverrides = eval.materialColorOverrides.filter { $0.material == matIdx }
                 if !slotOverrides.isEmpty {
+                    let isOutline = (binding.role == .primaryOutline || binding.role == .firstPersonHeadOutline)
                     updated[slotIdx] = VRMMaterialRuntimeUpdater.applyColorOverrides(
                         slotOverrides,
                         to: updated[slotIdx],
-                        baseMaterial: document.materials[matIdx]
+                        baseMaterial: document.materials[matIdx],
+                        textures: textures,
+                        isOutline: isOutline
                     )
                     changed = true
                 }
@@ -472,6 +479,8 @@ final class VRMRuntimeState {
         }
 
         for i in materialBindings.indices {
+            let role = materialBindings[i].role
+            guard role == .primary || role == .firstPersonHead else { continue }
             var updatedBase = materialBindings[i].baseMaterials
             var changed = false
             for slotIdx in updatedBase.indices {
@@ -764,7 +773,12 @@ public final class VRMSystem: System {
                     normal: vrmNormalize(worldMat.transformNormal(normal), fallback: SIMD3<Float>(0, 1, 0))
                 )
             }
-            result.append(VRMExternalSpringBoneCollider(id: "entity_\(comp.id)", shape: worldShape))
+            result.append(VRMExternalSpringBoneCollider(
+                id: "entity_\(comp.id)",
+                shape: worldShape,
+                targetSpringNames: comp.targetSpringNames,
+                targetSpringIndices: comp.targetSpringIndices
+            ))
         }
         return result
     }
