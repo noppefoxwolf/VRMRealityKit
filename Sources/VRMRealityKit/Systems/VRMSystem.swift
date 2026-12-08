@@ -43,6 +43,12 @@ struct VRMSkinnedMeshBinding {
     let jointNames: [String]
 }
 
+/// Precomputed mapping from a RealityKit `BlendShapeWeightsComponent` slot to a glTF morph target key.
+struct VRMMorphWeightSlot: Sendable {
+    let key: VRMMorphTargetKey?
+    let defaultWeight: Float
+}
+
 /// Internal binding between a morph-capable `ModelEntity` and its glTF node index.
 @MainActor
 struct VRMMorphMeshBinding {
@@ -52,6 +58,34 @@ struct VRMMorphMeshBinding {
     let entity: ModelEntity
     let morphTargetNames: [String]
     let defaultWeights: [Float]
+    /// Precomputed per-weightSet slot mappings matching `BlendShapeWeightsComponent.weightSet` order.
+    let weightSetMappings: [[VRMMorphWeightSlot]]
+
+    static func makeWeightSetMappings(
+        nodeIndex: Int,
+        morphTargetNames: [String],
+        defaultWeights: [Float],
+        component: BlendShapeWeightsComponent
+    ) -> [[VRMMorphWeightSlot]] {
+        var nameToIndex: [String: Int] = [:]
+        nameToIndex.reserveCapacity(morphTargetNames.count)
+        for (idx, name) in morphTargetNames.enumerated() {
+            nameToIndex[name] = idx
+        }
+        return component.weightSet.map { set in
+            set.weightNames.map { name in
+                if let morphIdx = nameToIndex[name] {
+                    let defaultW = morphIdx < defaultWeights.count ? defaultWeights[morphIdx] : 0.0
+                    return VRMMorphWeightSlot(
+                        key: VRMMorphTargetKey(node: nodeIndex, index: morphIdx),
+                        defaultWeight: defaultW
+                    )
+                } else {
+                    return VRMMorphWeightSlot(key: nil, defaultWeight: 0.0)
+                }
+            }
+        }
+    }
 }
 
 /// Resolved per-frame key light parameters applied to MToon `CustomMaterial`s.
@@ -196,7 +230,8 @@ final class VRMRuntimeState {
                 bucketIndex: b.bucketIndex,
                 entity: target,
                 morphTargetNames: b.morphTargetNames,
-                defaultWeights: b.defaultWeights
+                defaultWeights: b.defaultWeights,
+                weightSetMappings: b.weightSetMappings
             )
         }
         let reboundMaterial: [VRMMaterialSlotBinding] = materialBindings.compactMap { b in
@@ -424,23 +459,35 @@ final class VRMRuntimeState {
 
     private func syncMorphTargets(_ morphWeights: [VRMMorphTargetKey: Float]) {
         for binding in morphBindings {
-            guard !binding.morphTargetNames.isEmpty else { continue }
-            var nameToWeight: [String: Float] = [:]
-            nameToWeight.reserveCapacity(binding.morphTargetNames.count)
-            for (idx, name) in binding.morphTargetNames.enumerated() {
-                let defaultW = idx < binding.defaultWeights.count ? binding.defaultWeights[idx] : 0.0
-                nameToWeight[name] = morphWeights[VRMMorphTargetKey(node: binding.nodeIndex, index: idx)] ?? defaultW
-            }
+            guard !binding.weightSetMappings.isEmpty,
+                  var comp = binding.entity.components[BlendShapeWeightsComponent.self]
+            else { continue }
 
-            if var comp = binding.entity.components[BlendShapeWeightsComponent.self] {
-                for setIdx in comp.weightSet.indices {
-                    let weightNames = comp.weightSet[setIdx].weightNames
-                    var weights = comp.weightSet[setIdx].weights
-                    for (wIdx, name) in weightNames.enumerated() {
-                        weights[wIdx] = nameToWeight[name] ?? 0.0
+            var componentChanged = false
+            let setCount = min(comp.weightSet.count, binding.weightSetMappings.count)
+            for setIdx in 0..<setCount {
+                let slots = binding.weightSetMappings[setIdx]
+                var weights = comp.weightSet[setIdx].weights
+                let count = min(weights.count, slots.count)
+                var setChanged = false
+                for wIdx in 0..<count {
+                    let slot = slots[wIdx]
+                    let targetWeight: Float = if let key = slot.key {
+                        morphWeights[key] ?? slot.defaultWeight
+                    } else {
+                        0.0
                     }
-                    comp.weightSet[setIdx].weights = weights
+                    if abs(weights[wIdx] - targetWeight) > 1e-6 {
+                        weights[wIdx] = targetWeight
+                        setChanged = true
+                    }
                 }
+                if setChanged {
+                    comp.weightSet[setIdx].weights = weights
+                    componentChanged = true
+                }
+            }
+            if componentChanged {
                 binding.entity.components.set(comp)
             }
         }

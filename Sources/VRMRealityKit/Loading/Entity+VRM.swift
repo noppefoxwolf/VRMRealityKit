@@ -272,17 +272,19 @@ public extension Entity {
                     let mapping = BlendShapeWeightsMapping(meshResource: bucket.meshResource)
                     var comp = BlendShapeWeightsComponent(weightsMapping: mapping)
                     if !comp.weightSet.isEmpty {
+                        let weightSetMappings = VRMMorphMeshBinding.makeWeightSetMappings(
+                            nodeIndex: nodeIdx,
+                            morphTargetNames: built.morphTargetNames,
+                            defaultWeights: initialMorphWeights,
+                            component: comp
+                        )
                         if !initialMorphWeights.isEmpty {
-                            let nameToDefault = Dictionary(
-                                uniqueKeysWithValues: built.morphTargetNames.enumerated().map { idx, name in
-                                    (name, idx < initialMorphWeights.count ? initialMorphWeights[idx] : 0.0)
-                                }
-                            )
                             for setIdx in comp.weightSet.indices {
-                                let wNames = comp.weightSet[setIdx].weightNames
+                                let slots = weightSetMappings[setIdx]
                                 var wVals = comp.weightSet[setIdx].weights
-                                for (wIdx, wName) in wNames.enumerated() {
-                                    wVals[wIdx] = nameToDefault[wName] ?? 0.0
+                                let count = min(wVals.count, slots.count)
+                                for wIdx in 0..<count {
+                                    wVals[wIdx] = slots[wIdx].defaultWeight
                                 }
                                 comp.weightSet[setIdx].weights = wVals
                             }
@@ -294,7 +296,8 @@ public extension Entity {
                             bucketIndex: bucketIndex,
                             entity: modelEntity,
                             morphTargetNames: built.morphTargetNames,
-                            defaultWeights: initialMorphWeights
+                            defaultWeights: initialMorphWeights,
+                            weightSetMappings: weightSetMappings
                         ))
                     }
                 }
@@ -330,17 +333,19 @@ public extension Entity {
                         let mapping = BlendShapeWeightsMapping(meshResource: outlineMesh)
                         var comp = BlendShapeWeightsComponent(weightsMapping: mapping)
                         if !comp.weightSet.isEmpty {
+                            let weightSetMappings = VRMMorphMeshBinding.makeWeightSetMappings(
+                                nodeIndex: nodeIdx,
+                                morphTargetNames: built.morphTargetNames,
+                                defaultWeights: initialMorphWeights,
+                                component: comp
+                            )
                             if !initialMorphWeights.isEmpty {
-                                let nameToDefault = Dictionary(
-                                    uniqueKeysWithValues: built.morphTargetNames.enumerated().map { idx, name in
-                                        (name, idx < initialMorphWeights.count ? initialMorphWeights[idx] : 0.0)
-                                    }
-                                )
                                 for setIdx in comp.weightSet.indices {
-                                    let wNames = comp.weightSet[setIdx].weightNames
+                                    let slots = weightSetMappings[setIdx]
                                     var wVals = comp.weightSet[setIdx].weights
-                                    for (wIdx, wName) in wNames.enumerated() {
-                                        wVals[wIdx] = nameToDefault[wName] ?? 0.0
+                                    let count = min(wVals.count, slots.count)
+                                    for wIdx in 0..<count {
+                                        wVals[wIdx] = slots[wIdx].defaultWeight
                                     }
                                     comp.weightSet[setIdx].weights = wVals
                                 }
@@ -352,7 +357,8 @@ public extension Entity {
                                 bucketIndex: bucketIndex,
                                 entity: outlineEntity,
                                 morphTargetNames: built.morphTargetNames,
-                                defaultWeights: initialMorphWeights
+                                defaultWeights: initialMorphWeights,
+                                weightSetMappings: weightSetMappings
                             ))
                         }
                     }
