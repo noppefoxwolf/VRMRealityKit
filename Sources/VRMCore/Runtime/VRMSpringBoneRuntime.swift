@@ -146,14 +146,14 @@ public struct VRMSpringBoneRuntime: Sendable {
                 let drag = min(max(state.joint.dragForce, 0), 1)
                 let inertia = (currentTailWorld - prevTailWorld) * (1.0 - drag)
 
-                // 2. Stiffness restoration toward initial rest pose
+                // 2. Stiffness restoration toward initial rest pose (scaled by jointScale)
                 let restDirWorld = (parentWorldRot * state.initialLocalRotation).act(state.boneAxis)
-                let stiffness = restDirWorld * (state.joint.stiffness * dt)
+                let stiffness = restDirWorld * (state.joint.stiffness * jointScale * dt)
 
-                // 3. Gravity + external wind force
+                // 3. Gravity + external wind force (scaled by jointScale for scaled avatars)
                 let gravity = vrmNormalize(state.joint.gravityDir, fallback: SIMD3<Float>(0, -1, 0))
                     * (state.joint.gravityPower * configuration.gravityScale)
-                let external = (gravity + configuration.externalForce) * dt
+                let external = (gravity + configuration.externalForce) * (jointScale * dt)
 
                 // 4. Integrate & enforce world-scaled bone length
                 var nextTail = currentTailWorld + inertia + stiffness + external

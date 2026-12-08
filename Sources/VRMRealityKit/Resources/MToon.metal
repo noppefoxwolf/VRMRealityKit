@@ -4,63 +4,66 @@
 
 using namespace metal;
 
-/// Helper: linearstep(a, b, x) = clamp((x - a) / (b - a), 0, 1)
-static inline float mtoonLinearStep(float a, float b, float x) {
-    return clamp((x - a) / max(b - a, 1e-5f), 0.0f, 1.0f);
+/// Evaluates the VRM 1.0 MToon shading ramp (`linearstep`) from N dot L,
+/// `shadingShiftFactor`, and `shadingToonyFactor`.
+inline float mtoonEvaluateShading(float ndotl, float shadingShift, float shadingToony) {
+    float edge0 = mix(-1.0f, 1.0f, shadingToony * 0.5f);
+    float edge1 = mix(1.0f, -1.0f, shadingToony * 0.5f);
+    float lo = min(edge0, edge1);
+    float hi = max(edge0, edge1);
+    float denom = max(hi - lo, 0.0001f);
+    return saturate((ndotl + shadingShift - lo) / denom);
 }
 
-/// Evaluates MToon 1.0 toon shading factor from NdotL, shadingShift, and shadingToony.
-static inline float mtoonEvaluateShading(float ndotl, float shadingShift, float shadingToony) {
-    float toony = clamp(shadingToony, 0.0f, 1.0f);
-    float range = 1.0f - toony;
-    float edge0 = -range - shadingShift;
-    float edge1 = range - shadingShift;
-    return mtoonLinearStep(edge0, edge1, ndotl);
-}
-
-/// Applies MToon 1.0 UV animation (scroll X/Y + rotation around (0.5, 0.5)) masked by `maskValue`.
-static inline float2 mtoonAnimateUV(
+/// Evaluates MToon 1.0 UV scrolling and rotation animation around `(0.5, 0.5)`
+/// modulated by `uvAnimationMask` (`0...1`). `rotSpeed` is in radians/sec per VRMC_materials_mtoon-1.0.
+inline float2 mtoonAnimateUV(
     float2 uv,
     float time,
     float scrollX,
     float scrollY,
     float rotSpeed,
-    float maskValue
+    float mask
 ) {
-    float t = time * maskValue;
-    if (abs(t) < 1e-6f || (abs(scrollX) < 1e-6f && abs(scrollY) < 1e-6f && abs(rotSpeed) < 1e-6f)) {
-        return uv;
-    }
+    float t = time * mask;
     float2 centered = uv - float2(0.5f, 0.5f);
-    float angle = t * rotSpeed * 6.2831853f;
+    float angle = t * rotSpeed;
     float c = cos(angle);
     float s = sin(angle);
-    float2 rotated = float2(centered.x * c - centered.y * s, centered.x * s + centered.y * c) + float2(0.5f, 0.5f);
-    return fract(rotated + float2(scrollX, scrollY) * t);
+    float2 rotated = float2(
+        centered.x * c - centered.y * s,
+        centered.x * s + centered.y * c
+    ) + float2(0.5f, 0.5f);
+    return rotated + float2(scrollX * t, scrollY * t);
 }
 
-/// Computes MToon 1.0 MatCap UV by projecting world normal onto camera-aligned orthonormal basis.
-static inline float2 mtoonMatcapUV(float3 worldNormal, float3 viewDir) {
+/// Computes MatCap view-space spherical texture coordinates for Metal's top-left texture origin.
+inline float2 mtoonMatcapUV(float3 normal, float3 viewDir) {
     float3 worldUp = float3(0.0f, 1.0f, 0.0f);
-    float3 camRight = normalize(cross(worldUp, viewDir));
-    if (length(camRight) < 1e-4f) {
-        camRight = float3(1.0f, 0.0f, 0.0f);
-    }
-    float3 camUp = normalize(cross(viewDir, camRight));
-    float2 nView = float2(dot(worldNormal, camRight), dot(worldNormal, camUp));
-    return nView * 0.5f + 0.5f;
+    float3 rawRight = cross(worldUp, viewDir);
+    float3 camRight = (length(rawRight) > 1e-4f) ? normalize(rawRight) : float3(1.0f, 0.0f, 0.0f);
+    float3 camUp = cross(viewDir, camRight);
+    float u = dot(normal, camRight) * 0.495f + 0.5f;
+    // Metal top-left origin: +camUp maps toward y = 0 (top)
+    float v = -dot(normal, camUp) * 0.495f + 0.5f;
+    return float2(u, v);
 }
 
-/// Full MToon 1.0 Surface Shader for RealityKit `CustomMaterial` (`.unlit` lighting model).
+/// VRM 1.0 MToon Surface Shader (`VRMC_materials_mtoon-1.0`).
 ///
-/// Texture slot bindings (unbound slots are explicitly filled with safe 1x1 defaults by VRMDefaultMaterialProvider):
-/// - `base_color`: Lit texture (multiplied by `baseColor.tint`)
-/// - `custom`: Pre-tinted shade color texture (`shadeColorFactor * shadeMultiplyTexture`)
-/// - `normal`: Tangent-space normal map
+/// Texture slot bindings:
+/// - `base_color`: Lit albedo texture (sRGB)
+/// - `custom`: Shade multiply texture tinted by `shadeColorFactor` (sRGB)
+/// - `normal`: Tangent-space normal map (when bound)
 /// - `emissive_color`: Emissive texture (multiplied by `material_constants().emissive_color()`)
-/// - `specular`: MatCap texture (or 1x1 transparent black when disabled)
+/// - `specular`: MatCap texture (or 1x1 black when disabled)
 /// - `roughness`: Rim multiply / parametric rim color texture (or 1x1 black when disabled)
-/// - `ambient_occlusion`: packed aux texture (`G - R` = signed `shadingShiftTexture * scale`, `B` = UV animation mask)
+/// - `ambient_occlusion`: packed aux texture (`G - R` = signed `shadingShiftTexture.R * scale`, `B` = UV animation mask)
+/// - `metallic` texture (4x1 raw RGBA):
+///   - pixel 0 (`0.125`): key light direction (`L * 0.5 + 0.5`)
+///   - pixel 1 (`0.375`): key light linear RGB (`color * 0.5`)
+///   - pixel 2 (`0.625`): `R = uvScale.x / 4`, `G = uvScale.y / 4`, `B = uvOffset.x * 0.5 + 0.5`
+///   - pixel 3 (`0.875`): `R = uvOffset.y * 0.5 + 0.5`, `G = baseColorFactor.a`, `B = isOpaque ? 1 : 0`
 ///
 /// Scalar / vector parameter bindings:
 /// - `custom.value`: `(shadingShiftFactor, shadingToonyFactor, parametricRimFresnelPowerFactor, alphaCutoff)`
@@ -70,14 +73,29 @@ static inline float2 mtoonMatcapUV(float3 worldNormal, float3 viewDir) {
 /// - `clearcoat.scale`: `uvAnimationScrollYSpeedFactor`
 /// - `clearcoatRoughness.scale`: `uvAnimationRotationSpeedFactor`
 /// - `opacityThreshold`: `rimLightingMixFactor`
-/// - `metallic` texture (2x1 raw RGBA): pixel 0 = key light direction (`L * 0.5 + 0.5`), pixel 1 = key light RGB (`color * 0.5`)
 [[visible]]
 void mtoonSurfaceShader(realitykit::surface_parameters params) {
     constexpr sampler texSampler(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
     constexpr sampler clampSampler(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
+    constexpr sampler nearestClamp(coord::normalized, address::clamp_to_edge, filter::nearest);
+
+    // Decode 4x1 control texture (key light + KHR_texture_transform / Expression UV + baseAlpha + opaque flag)
+    half4 ctrl0 = params.textures().metallic().sample(nearestClamp, float2(0.125f, 0.5f));
+    half4 ctrl1 = params.textures().metallic().sample(nearestClamp, float2(0.375f, 0.5f));
+    half4 ctrl2 = params.textures().metallic().sample(nearestClamp, float2(0.625f, 0.5f));
+    half4 ctrl3 = params.textures().metallic().sample(nearestClamp, float2(0.875f, 0.5f));
+
+    float2 uvScale = float2(float(ctrl2.r) * 4.0f, float(ctrl2.g) * 4.0f);
+    if (uvScale.x < 1e-4f && uvScale.y < 1e-4f) {
+        uvScale = float2(1.0f, 1.0f);
+    }
+    float2 uvOffset = float2(float(ctrl2.b) * 2.0f - 1.0f, float(ctrl3.r) * 2.0f - 1.0f);
+    float baseAlpha = float(ctrl3.g);
+    bool isOpaque = float(ctrl3.b) > 0.5f;
 
     float2 rawUV = params.geometry().uv0();
-    float2 baseUV = float2(rawUV.x, 1.0f - rawUV.y);
+    float2 gltfUV = float2(rawUV.x, 1.0f - rawUV.y);
+    float2 baseUV = gltfUV * uvScale + uvOffset;
 
     float4 customVal = params.uniforms().custom_parameter();
     float shadingShift = customVal.x;
@@ -85,20 +103,24 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     float rimFresnelPower = max(customVal.z, 0.0001f);
     float alphaCutoff = customVal.w;
 
-    // Sample packed aux texture: UV animation mask (B) and signed shading shift delta (G - R)
-    half4 auxSample = params.textures().ambient_occlusion().sample(texSampler, baseUV);
-    float uvAnimMask = float(auxSample.b);
-    float shadingShiftDelta = float(auxSample.g) - float(auxSample.r);
+    // Sample UV animation mask at unanimated baseUV, then animate UV
+    half4 maskSample = params.textures().ambient_occlusion().sample(texSampler, baseUV);
+    float uvAnimMask = float(maskSample.b);
 
     float scrollX = float(params.material_constants().specular_scale());
     float scrollY = float(params.material_constants().clearcoat_scale());
     float rotSpeed = float(params.material_constants().clearcoat_roughness_scale());
     float2 uv = mtoonAnimateUV(baseUV, params.uniforms().time(), scrollX, scrollY, rotSpeed, uvAnimMask);
 
+    // Sample shading shift delta at animated UV per VRMC_materials_mtoon-1.0
+    half4 shiftSample = params.textures().ambient_occlusion().sample(texSampler, uv);
+    float shadingShiftDelta = float(shiftSample.g) - float(shiftSample.r);
+
     // 1. Lit & Shade colors
     half4 baseSample = params.textures().base_color().sample(texSampler, uv);
     float3 baseTint = float3(params.material_constants().base_color_tint());
-    float4 litColor = float4(float3(baseSample.rgb) * baseTint, float(baseSample.a));
+    float effectiveAlpha = isOpaque ? 1.0f : (float(baseSample.a) * baseAlpha);
+    float4 litColor = float4(float3(baseSample.rgb) * baseTint, effectiveAlpha);
 
     if (alphaCutoff >= 0.0f && litColor.a < alphaCutoff) {
         discard_fragment();
@@ -107,52 +129,65 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     half4 shadeSample = params.textures().custom().sample(texSampler, uv);
     float3 shadeColor = float3(shadeSample.rgb);
 
-    // 2. Normal & View vectors
-    float3 N = normalize(params.geometry().normal());
+    // 2. Normal (with optional tangent-space normal map + doubleSided back-face flip) & View vectors
+    float3 geomN = normalize(params.geometry().normal());
+    float3 N = geomN;
+    half4 normalSample = params.textures().normal().sample(texSampler, uv);
+    if (length(float3(normalSample.rgb)) > 0.01f) {
+        float3 rawT = params.geometry().tangent();
+        float3 rawB = params.geometry().bitangent();
+        if (length(rawT) > 1e-4f && length(rawB) > 1e-4f) {
+            float3 tsN = float3(normalSample.rgb) * 2.0f - 1.0f;
+            float3 perturbed = tsN.x * normalize(rawT) + tsN.y * normalize(rawB) + tsN.z * geomN;
+            if (length(perturbed) > 1e-4f) {
+                N = normalize(perturbed);
+            }
+        }
+    }
     float3 V = normalize(params.geometry().view_direction());
+    if (dot(geomN, V) < 0.0f) {
+        N = -N;
+    }
 
     // 3. Toon Shading Ramp + Dynamic Key Light + GI Equalization
-    constexpr sampler nearestClamp(coord::normalized, address::clamp_to_edge, filter::nearest);
-    half4 lightDirSample = params.textures().metallic().sample(nearestClamp, float2(0.25f, 0.5f));
-    half4 lightColSample = params.textures().metallic().sample(nearestClamp, float2(0.75f, 0.5f));
-    float3 rawL = float3(lightDirSample.rgb) * 2.0f - 1.0f;
+    float3 rawL = float3(ctrl0.rgb) * 2.0f - 1.0f;
     float3 L = (length(rawL) > 0.001f) ? normalize(rawL) : normalize(float3(0.45f, 0.75f, 0.50f));
-    float3 lightColor = float3(lightColSample.rgb) * 2.0f;
+    float3 lightColor = float3(ctrl1.rgb) * 2.0f;
+
     float ndotl = dot(N, L);
     float giEq = clamp(float(params.material_constants().roughness_scale()), 0.0f, 1.0f);
 
     float effectiveShift = shadingShift + shadingShiftDelta;
     float shading = mtoonEvaluateShading(ndotl, effectiveShift, shadingToony);
     float3 directLight = mix(shadeColor, litColor.rgb, shading) * lightColor;
-    float3 uniformGI = mix(shadeColor, litColor.rgb, 0.5f);
+    float3 uniformGI = mix(shadeColor, litColor.rgb, 0.5f) * lightColor;
     float3 toonRGB = mix(directLight, uniformGI, giEq * 0.25f);
 
-    // 4. MatCap (View-space Sphere Mapping)
+    // 4. MatCap (View-space Sphere Mapping) & Parametric Fresnel Rim Lighting
     float2 matcapCoord = mtoonMatcapUV(N, V);
     half4 matcapSample = params.textures().specular().sample(clampSampler, matcapCoord);
-    float3 matcapRGB = float3(matcapSample.rgb) * float(matcapSample.a);
+    float3 matcapRGB = float3(matcapSample.rgb);
 
-    // 5. Parametric Fresnel Rim Lighting + Rim Multiply Texture + Lighting Mix
     float rimLift = float(params.material_constants().metallic_scale());
     float rimLightingMix = clamp(float(params.material_constants().opacity_threshold()), 0.0f, 1.0f);
     float ndotv = saturate(dot(N, V));
     float rimFactor = pow(saturate(1.0f - ndotv + rimLift), rimFresnelPower);
     half4 rimTex = params.textures().roughness().sample(texSampler, uv);
-    float3 rimLightTint = mix(float3(1.0f), directLight, rimLightingMix);
-    float3 rimRGB = float3(rimTex.rgb) * rimFactor * rimLightTint;
+    float3 rimLightTint = mix(float3(1.0f), toonRGB, rimLightingMix);
+    float3 rimRGB = (matcapRGB + float3(rimTex.rgb) * rimFactor) * rimLightTint;
 
-    // 6. Emissive
+    // 5. Emissive
     float3 emissiveFactor = float3(params.material_constants().emissive_color());
     float3 emissiveTex = float3(params.textures().emissive_color().sample(texSampler, uv).rgb);
     float3 emissive = emissiveTex * emissiveFactor;
 
-    float3 finalRGB = toonRGB + matcapRGB + rimRGB + emissive;
+    float3 finalRGB = toonRGB + rimRGB + emissive;
     params.surface().set_emissive_color(half3(finalRGB));
-    params.surface().set_opacity(half(litColor.a));
+    params.surface().set_opacity(half(isOpaque ? 1.0f : litColor.a));
 }
 
 /// MToon 1.0 Outline Geometry Modifier: extrudes vertices outward along vertex normals
-/// with World/Screen coordinate modes.
+/// with World/Screen coordinate modes, compensating for model root scale.
 /// `custom.value.x`: outlineWidthFactor
 /// `custom.value.y`: mode (`1.0` = worldCoordinates, `2.0` = screenCoordinates)
 /// `custom.value.z`: outlineLightingMixFactor
@@ -165,12 +200,13 @@ void mtoonOutlineGeometryModifier(realitykit::geometry_parameters params) {
 
     // Normal length encodes per-vertex outlineWidthMultiplyTexture G-channel mask (0..1)
     float3 normal = params.geometry().normal();
-    float extrusion = width;
+    float modelScale = max(length(params.uniforms().model_to_world()[0].xyz), 1e-4f);
+    float extrusion = width / modelScale;
 
     if (mode > 1.5f) {
         float4 viewPos = params.uniforms().model_to_view() * float4(params.geometry().model_position(), 1.0f);
         float dist = max(length(viewPos.xyz), 0.1f);
-        extrusion = width * dist;
+        extrusion = (width * dist) / modelScale;
     }
 
     params.geometry().set_model_position_offset(normal * extrusion);
@@ -199,5 +235,4 @@ void mtoonOutlineSurfaceShader(realitykit::surface_parameters params) {
     params.surface().set_emissive_color(half3(finalOutline));
     params.surface().set_opacity(half(litColor.a));
 }
-
 #endif

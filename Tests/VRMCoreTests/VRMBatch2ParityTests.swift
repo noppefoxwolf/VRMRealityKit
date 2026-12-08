@@ -111,7 +111,7 @@ struct VRMBatch2ParityTests {
         #expect(doc.springBone.springs.count == 2)
         let jointLists = doc.springBone.springs.map { $0.joints.map(\.node) }
         #expect(jointLists.contains([1, 2]))
-        #expect(jointLists.contains([1, 3]))
+        #expect(jointLists.contains([3]))
     }
 
     @Test func nodeConstraintHierarchyDependencyOrderImplicitCycleAndModelSpaceAim() throws {

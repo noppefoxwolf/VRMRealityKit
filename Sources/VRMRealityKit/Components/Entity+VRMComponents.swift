@@ -53,16 +53,27 @@ public extension Entity {
         set { components[VRMDebugVisualizationComponent.self] = newValue }
     }
 
+    @MainActor
+    private func resolvedVRMRuntimeState() -> VRMRuntimeState? {
+        guard let runtime = components[VRMRuntimeComponent.self] else { return nil }
+        if runtime.state.ownerEntity !== self,
+           let rebound = runtime.state.reboundClone(for: self) {
+            components.set(VRMRuntimeComponent(state: rebound))
+            return rebound
+        }
+        return runtime.state
+    }
+
     /// Returns the RealityKit `Entity` corresponding to the given glTF node index, if present.
     @MainActor
     func vrmNodeEntity(at nodeIndex: Int) -> Entity? {
-        components[VRMRuntimeComponent.self]?.state.nodeEntities[nodeIndex]
+        resolvedVRMRuntimeState()?.nodeEntities[nodeIndex]
     }
 
     /// Returns the RealityKit `Entity` corresponding to the given VRM humanoid bone, if mapped.
     @MainActor
     func vrmBoneEntity(for bone: VRMHumanoidBone) -> Entity? {
-        guard let state = components[VRMRuntimeComponent.self]?.state,
+        guard let state = resolvedVRMRuntimeState(),
               let nodeIndex = state.document.humanoid.nodeIndex(for: bone)
         else {
             return nil
@@ -76,14 +87,13 @@ public extension Entity {
     /// ARKit, IK, or custom pose solvers in the same frame (equivalent to UniVRM `UpdateType.None`).
     @MainActor
     func updateVRM(deltaTime: Float) {
-        guard let runtime = components[VRMRuntimeComponent.self] else { return }
-        if runtime.state.ownerEntity !== self,
-           let rebound = runtime.state.reboundClone(for: self) {
-            components.set(VRMRuntimeComponent(state: rebound))
-            rebound.update(entity: self, deltaTime: deltaTime, sceneDirectionalLight: nil, sceneExternalColliders: [])
-        } else {
-            runtime.state.update(entity: self, deltaTime: deltaTime, sceneDirectionalLight: nil, sceneExternalColliders: [])
-        }
+        guard let state = resolvedVRMRuntimeState() else { return }
+        state.update(
+            entity: self,
+            deltaTime: deltaTime,
+            sceneDirectionalLight: VRMSystem.lastSceneDirectionalLight,
+            sceneExternalColliders: VRMSystem.lastSceneExternalColliders
+        )
     }
 }
 #endif

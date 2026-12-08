@@ -17,6 +17,7 @@ struct VRMBuiltMesh {
     /// Dedicated outline-only `MeshResource` & materials containing only primitives where outline is enabled.
     let outlineMeshResource: MeshResource?
     let outlineMaterials: [any Material]
+    let outlineMaterialIndices: [Int]
 
     /// Head-only mesh resource split out for VRM FirstPerson `.auto` mode (hidden in `.firstPerson`, visible in `.thirdPerson`).
     let headMeshResource: MeshResource?
@@ -25,6 +26,7 @@ struct VRMBuiltMesh {
     let headRenderOrderOffsets: [Int]
     let headOutlineMeshResource: MeshResource?
     let headOutlineMaterials: [any Material]
+    let headOutlineMaterialIndices: [Int]
 
     let skeleton: MeshResource.Skeleton?
     let skeletonID: String?
@@ -43,7 +45,8 @@ enum VRMMeshBuilder {
         document: VRMDocument,
         builtMaterials: [VRMBuiltMaterial],
         textures: VRMTextureCache? = nil,
-        firstPersonHeadNodes: Set<Int>? = nil
+        firstPersonHeadNodes: Set<Int>? = nil,
+        invertWinding: Bool = false
     ) throws -> VRMBuiltMesh {
         let gltfMesh = document.gltf.meshes[meshIndex]
         let reader = document.bufferReader
@@ -56,6 +59,7 @@ enum VRMMeshBuilder {
 
         var outlineParts: [MeshResource.Part] = []
         var outlineMaterials: [any Material] = []
+        var outlineMaterialIndices: [Int] = []
 
         var headParts: [MeshResource.Part] = []
         var headSurfaceMaterials: [any Material] = []
@@ -63,6 +67,7 @@ enum VRMMeshBuilder {
         var headRenderOrderOffsets: [Int] = []
         var headOutlineParts: [MeshResource.Part] = []
         var headOutlineMaterials: [any Material] = []
+        var headOutlineMaterialIndices: [Int] = []
 
         var skinJointsForSplit: [Int] = []
         var skeleton: MeshResource.Skeleton?
@@ -87,10 +92,7 @@ enum VRMMeshBuilder {
         // Collect morph target names
         let maxTargets = gltfMesh.primitives.map { $0.targets.count }.max() ?? 0
         let morphTargetNames: [String] = (0..<maxTargets).map { idx in
-            if idx < gltfMesh.targetNames.count {
-                return gltfMesh.targetNames[idx]
-            }
-            return "morph_\(idx)"
+            "vrm_morph_\(idx)"
         }
 
         for (primIndex, prim) in gltfMesh.primitives.enumerated() {
@@ -111,8 +113,13 @@ enum VRMMeshBuilder {
                 rawIndices = (0..<UInt32(positions.count)).map { $0 }
             }
 
-            let indices = Self.triangulate(indices: rawIndices, mode: prim.mode)
+            var indices = Self.triangulate(indices: rawIndices, mode: prim.mode)
             guard !indices.isEmpty else { continue }
+            if invertWinding {
+                for t in stride(from: 0, to: indices.count - 2, by: 3) {
+                    indices.swapAt(t + 1, t + 2)
+                }
+            }
 
             var normals: [SIMD3<Float>]
             if let normAccessor = prim.attributes["NORMAL"] {
@@ -157,7 +164,7 @@ enum VRMMeshBuilder {
                     }
                     let n = normals[v]
                     let tNorm = vrmNormalize(t3, fallback: SIMD3<Float>(1, 0, 0))
-                    let bNorm = vrmNormalize(vrmCross(n, tNorm) * rawTangents[v].w, fallback: SIMD3<Float>(0, 1, 0))
+                    let bNorm = vrmNormalize(vrmCross(n, tNorm) * (-rawTangents[v].w), fallback: SIMD3<Float>(0, 1, 0))
                     tArr.append(tNorm)
                     bArr.append(bNorm)
                 }
@@ -348,6 +355,7 @@ enum VRMMeshBuilder {
                    ) {
                     outlineParts.append(op)
                     outlineMaterials.append(outlineMat)
+                    outlineMaterialIndices.append(resolvedMatIdx)
                 }
             }
 
@@ -368,6 +376,7 @@ enum VRMMeshBuilder {
                    ) {
                     headOutlineParts.append(op)
                     headOutlineMaterials.append(outlineMat)
+                    headOutlineMaterialIndices.append(resolvedMatIdx)
                 }
             }
 
@@ -411,12 +420,14 @@ enum VRMMeshBuilder {
             renderOrderOffsets: renderOrderOffsets,
             outlineMeshResource: outlineMeshResource,
             outlineMaterials: outlineMaterials,
+            outlineMaterialIndices: outlineMaterialIndices,
             headMeshResource: headMeshResource,
             headMaterials: headSurfaceMaterials,
             headMaterialIndices: headMaterialIndices,
             headRenderOrderOffsets: headRenderOrderOffsets,
             headOutlineMeshResource: headOutlineMeshResource,
             headOutlineMaterials: headOutlineMaterials,
+            headOutlineMaterialIndices: headOutlineMaterialIndices,
             skeleton: skeleton,
             skeletonID: skeletonID,
             jointNodeIndices: jointNodeIndices,

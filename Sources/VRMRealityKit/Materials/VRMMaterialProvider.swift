@@ -44,7 +44,7 @@ public final class VRMTextureCache {
     private let document: VRMDocument
     private let reader: GLTFBufferReader
     private var cache: [String: TextureResource] = [:]
-    private var solidCache: [SIMD4<UInt8>: TextureResource] = [:]
+    private var solidCache: [String: TextureResource] = [:]
     private var greenChannelCache: [Int: (width: Int, height: Int, values: [Float])] = [:]
 
     public init(document: VRMDocument) {
@@ -214,11 +214,14 @@ public final class VRMTextureCache {
 
     /// Returns a 1x1 solid color `TextureResource` (used for safe MToon defaults and color factors).
     func solidColorTexture(rgba: SIMD4<Float>, semantic: TextureResource.Semantic = .color) -> TextureResource? {
-        let r = UInt8(clamping: Int((min(max(rgba.x, 0), 1) * 255.0).rounded()))
-        let g = UInt8(clamping: Int((min(max(rgba.y, 0), 1) * 255.0).rounded()))
-        let b = UInt8(clamping: Int((min(max(rgba.z, 0), 1) * 255.0).rounded()))
+        let encR = (semantic == .color) ? VRMDefaultMaterialProvider.linearToSRGB(rgba.x) : rgba.x
+        let encG = (semantic == .color) ? VRMDefaultMaterialProvider.linearToSRGB(rgba.y) : rgba.y
+        let encB = (semantic == .color) ? VRMDefaultMaterialProvider.linearToSRGB(rgba.z) : rgba.z
+        let r = UInt8(clamping: Int((min(max(encR, 0), 1) * 255.0).rounded()))
+        let g = UInt8(clamping: Int((min(max(encG, 0), 1) * 255.0).rounded()))
+        let b = UInt8(clamping: Int((min(max(encB, 0), 1) * 255.0).rounded()))
         let a = UInt8(clamping: Int((min(max(rgba.w, 0), 1) * 255.0).rounded()))
-        let key = SIMD4<UInt8>(r, g, b, a)
+        let key = "\(r)_\(g)_\(b)_\(a)_\(semantic)"
         if let existing = solidCache[key] {
             return existing
         }
@@ -250,7 +253,7 @@ public final class VRMTextureCache {
     }
 
     /// Returns a shade texture multiplied by `shadeColorFactor` (or a 1x1 `shadeColorFactor` texture if unbound).
-    func tintedTexture(at gltfTextureIndex: Int?, factor: SIMD3<Float>) -> TextureResource? {
+    func tintedTexture(at gltfTextureIndex: Int?, factor: SIMD3<Float>, cacheResult: Bool = true) -> TextureResource? {
         guard let texIdx = gltfTextureIndex,
               texIdx >= 0, texIdx < document.gltf.textures.count,
               let imageIdx = document.gltf.textures[texIdx].source else {
@@ -289,13 +292,20 @@ public final class VRMTextureCache {
         let rect = CGRect(x: 0, y: 0, width: width, height: height)
         ctx.draw(sourceImage, in: rect)
         ctx.setBlendMode(.multiply)
-        ctx.setFillColor(red: CGFloat(factor.x), green: CGFloat(factor.y), blue: CGFloat(factor.z), alpha: 1.0)
+        ctx.setFillColor(
+            red: CGFloat(VRMDefaultMaterialProvider.linearToSRGB(factor.x)),
+            green: CGFloat(VRMDefaultMaterialProvider.linearToSRGB(factor.y)),
+            blue: CGFloat(VRMDefaultMaterialProvider.linearToSRGB(factor.z)),
+            alpha: 1.0
+        )
         ctx.fill(rect)
         guard let tinted = ctx.makeImage(),
               let resource = try? TextureResource(image: tinted, options: .init(semantic: .color)) else {
             return texture(at: gltfTextureIndex, semantic: .color)
         }
-        cache[key] = resource
+        if cacheResult {
+            cache[key] = resource
+        }
         return resource
         #else
         return texture(at: gltfTextureIndex, semantic: .color)
@@ -366,7 +376,7 @@ public final class VRMTextureCache {
             let p = i * 4
             let signedShift: Float
             if let shiftBytes {
-                signedShift = (Float(shiftBytes[p + 1]) / 255.0) * shadingShiftScale
+                signedShift = (Float(shiftBytes[p]) / 255.0) * shadingShiftScale
             } else {
                 signedShift = 0.0
             }
@@ -408,7 +418,7 @@ public final class VRMTextureCache {
                 bitsPerComponent: 8,
                 bytesPerRow: width * 4,
                 space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
             ) else {
                 return false
             }
@@ -492,8 +502,10 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                 )
             }
 
-            if let normalTex = textures.texture(at: mtoon.normalTextureIndex, semantic: .normal) {
+            if let normalTex = textures.texture(at: mtoon.normalTextureIndex, semantic: .raw) {
                 material.normal = CustomMaterial.Normal(texture: .init(normalTex))
+            } else if let zeroNormal = textures.solidColorTexture(rgba: SIMD4<Float>(0, 0, 0, 1), semantic: .raw) {
+                material.normal = CustomMaterial.Normal(texture: .init(zeroNormal))
             }
 
             // Emissive: always set emissiveColor factor so unbound emissive textures don't wash out to white
@@ -505,9 +517,19 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                 material.emissiveColor = CustomMaterial.EmissiveColor(color: emissiveColor)
             }
 
-            // Shade color: shadeColorFactor * shadeMultiplyTexture (or baseColorTexture * shadeColorFactor)
-            let shadeTexIdx = mtoon.shadeMultiplyTextureIndex ?? mtoon.baseColorTextureIndex
-            if let shadeTex = textures.tintedTexture(at: shadeTexIdx, factor: mtoon.shadeColorFactor) {
+            // Shade color: shadeColorFactor * shadeMultiplyTexture (undefined texture samples as white per spec)
+            let shadeTex: TextureResource?
+            if let shadeIdx = mtoon.shadeMultiplyTextureIndex {
+                shadeTex = textures.tintedTexture(at: shadeIdx, factor: mtoon.shadeColorFactor)
+            } else {
+                shadeTex = textures.solidColorTexture(rgba: SIMD4<Float>(
+                    mtoon.shadeColorFactor.x,
+                    mtoon.shadeColorFactor.y,
+                    mtoon.shadeColorFactor.z,
+                    1.0
+                ))
+            }
+            if let shadeTex {
                 material.custom.texture = CustomMaterial.Texture(shadeTex)
             }
 
@@ -562,9 +584,13 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             material.clearcoat = CustomMaterial.Clearcoat(scale: mtoon.uvAnimationScrollYSpeedFactor)
             material.clearcoatRoughness = CustomMaterial.ClearcoatRoughness(scale: mtoon.uvAnimationRotationSpeedFactor)
             material.opacityThreshold = mtoon.rimLightingMixFactor
-            VRMMaterialRuntimeUpdater.applyLighting(
+            VRMMaterialRuntimeUpdater.applyMToonControl(
                 direction: VRMLightingComponent.defaultLightDirection,
                 color: SIMD3<Float>(1, 1, 1),
+                uvScale: mtoon.textureScale,
+                uvOffset: mtoon.textureOffset,
+                baseAlpha: mtoon.baseColorFactor.w,
+                isOpaque: mtoon.alphaMode == .opaque,
                 to: &material
             )
 
@@ -600,6 +626,10 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                     mtoon.outlineLightingMixFactor,
                     cutoff
                 )
+                if mtoon.alphaMode == .blend {
+                    outline.blending = .transparent(opacity: .init(floatLiteral: mtoon.baseColorFactor.w))
+                }
+                outline.writesDepth = (mtoon.alphaMode != .blend) || mtoon.transparentWithZWrite
                 outlineMaterial = outline
             }
 
@@ -640,10 +670,11 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             mat.color = UnlitMaterial.BaseColor(tint: tint)
         }
         if std.textureScale != SIMD2<Float>(1, 1) || std.textureOffset != .zero || std.textureRotation != 0 {
+            let rkOffset = SIMD2<Float>(std.textureOffset.x, 1.0 - std.textureOffset.y - std.textureScale.y)
             mat.textureCoordinateTransform = MaterialParameterTypes.TextureCoordinateTransform(
-                offset: std.textureOffset,
+                offset: rkOffset,
                 scale: std.textureScale,
-                rotation: std.textureRotation
+                rotation: -std.textureRotation
             )
         }
         mat.faceCulling = std.doubleSided ? .none : .back
@@ -681,10 +712,11 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             mat.ambientOcclusion = PhysicallyBasedMaterial.AmbientOcclusion(texture: occlusionTex)
         }
         if std.textureScale != SIMD2<Float>(1, 1) || std.textureOffset != .zero || std.textureRotation != 0 {
+            let rkOffset = SIMD2<Float>(std.textureOffset.x, 1.0 - std.textureOffset.y - std.textureScale.y)
             mat.textureCoordinateTransform = MaterialParameterTypes.TextureCoordinateTransform(
-                offset: std.textureOffset,
+                offset: rkOffset,
                 scale: std.textureScale,
-                rotation: std.textureRotation
+                rotation: -std.textureRotation
             )
         }
         if std.emissiveFactor.x > 0 || std.emissiveFactor.y > 0 || std.emissiveFactor.z > 0 {
@@ -705,11 +737,24 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
         return mat
     }
 
+    /// Exact IEC 61966-2-1 Linear RGB -> sRGB transfer function.
+    static func linearToSRGB(_ linear: Float) -> Float {
+        let c = max(linear, 0.0)
+        if c <= 0.0031308 {
+            return c * 12.92
+        }
+        return 1.055 * pow(c, 1.0 / 2.4) - 0.055
+    }
+
     static func colorFromSIMD4(_ v: SIMD4<Float>) -> PhysicallyBasedMaterial.Color {
+        let r = CGFloat(linearToSRGB(v.x))
+        let g = CGFloat(linearToSRGB(v.y))
+        let b = CGFloat(linearToSRGB(v.z))
+        let a = CGFloat(min(max(v.w, 0.0), 1.0))
         #if canImport(UIKit)
-        return .init(red: CGFloat(v.x), green: CGFloat(v.y), blue: CGFloat(v.z), alpha: CGFloat(v.w))
+        return .init(red: r, green: g, blue: b, alpha: a)
         #elseif canImport(AppKit)
-        return .init(srgbRed: CGFloat(v.x), green: CGFloat(v.y), blue: CGFloat(v.z), alpha: CGFloat(v.w))
+        return .init(srgbRed: r, green: g, blue: b, alpha: a)
         #endif
     }
 }
@@ -817,7 +862,7 @@ enum VRMMaterialRuntimeUpdater {
             if hasShade, let mtoon = mtoonRef, let textures {
                 let c = baseShade + shadeDelta
                 let tex = mtoon.shadeMultiplyTextureIndex != nil
-                    ? textures.tintedTexture(at: mtoon.shadeMultiplyTextureIndex, factor: c)
+                    ? textures.tintedTexture(at: mtoon.shadeMultiplyTextureIndex, factor: c, cacheResult: false)
                     : textures.solidColorTexture(rgba: SIMD4<Float>(c.x, c.y, c.z, 1.0))
                 if let tex {
                     custom.custom.texture = CustomMaterial.Texture(tex)
@@ -826,7 +871,7 @@ enum VRMMaterialRuntimeUpdater {
             if hasMatcap, let mtoon = mtoonRef, let textures {
                 let c = baseMatcap + matcapDelta
                 let tex = mtoon.matcapTextureIndex != nil
-                    ? textures.tintedTexture(at: mtoon.matcapTextureIndex, factor: c)
+                    ? textures.tintedTexture(at: mtoon.matcapTextureIndex, factor: c, cacheResult: false)
                     : textures.solidColorTexture(rgba: SIMD4<Float>(c.x, c.y, c.z, 1.0))
                 if let tex {
                     custom.specular = CustomMaterial.Specular(scale: custom.specular.scale, texture: .init(tex))
@@ -835,7 +880,7 @@ enum VRMMaterialRuntimeUpdater {
             if hasRim, let mtoon = mtoonRef, let textures {
                 let c = baseRim + rimDelta
                 let tex = mtoon.rimMultiplyTextureIndex != nil
-                    ? textures.tintedTexture(at: mtoon.rimMultiplyTextureIndex, factor: c)
+                    ? textures.tintedTexture(at: mtoon.rimMultiplyTextureIndex, factor: c, cacheResult: false)
                     : textures.solidColorTexture(rgba: SIMD4<Float>(c.x, c.y, c.z, 1.0))
                 if let tex {
                     custom.roughness = CustomMaterial.Roughness(scale: custom.roughness.scale, texture: .init(tex))
@@ -870,29 +915,53 @@ enum VRMMaterialRuntimeUpdater {
     static func applyTextureTransform(
         _ transform: VRMTextureTransformOverride,
         to material: any Material,
-        baseMaterial: VRMMaterial
+        baseMaterial: VRMMaterial,
+        lightDirection: SIMD3<Float> = VRMLightingComponent.defaultLightDirection,
+        lightColor: SIMD3<Float> = SIMD3<Float>(1, 1, 1)
     ) -> any Material {
         let baseScale: SIMD2<Float>
         let baseOffset: SIMD2<Float>
-        if case .mtoon(let m) = baseMaterial {
+        let baseRotation: Float
+        let baseAlpha: Float
+        let isOpaque: Bool
+        switch baseMaterial {
+        case .mtoon(let m):
             baseScale = m.textureScale
             baseOffset = m.textureOffset
-        } else {
-            baseScale = SIMD2<Float>(1, 1)
-            baseOffset = .zero
+            baseRotation = m.textureRotation
+            baseAlpha = m.baseColorFactor.w
+            isOpaque = (m.alphaMode == .opaque)
+        case .pbr(let s), .unlit(let s):
+            baseScale = s.textureScale
+            baseOffset = s.textureOffset
+            baseRotation = s.textureRotation
+            baseAlpha = s.baseColorFactor.w
+            isOpaque = (s.alphaMode == .opaque)
         }
         let composedScale = SIMD2<Float>(baseScale.x * transform.scale.x, baseScale.y * transform.scale.y)
         let composedOffset = baseOffset + transform.offset
-        let rkTransform = MaterialParameterTypes.TextureCoordinateTransform(
-            offset: composedOffset,
-            scale: composedScale
-        )
+
         #if !os(visionOS) && canImport(Metal)
         if var custom = material as? CustomMaterial {
-            custom.textureCoordinateTransform = rkTransform
+            applyMToonControl(
+                direction: lightDirection,
+                color: lightColor,
+                uvScale: composedScale,
+                uvOffset: composedOffset,
+                baseAlpha: baseAlpha,
+                isOpaque: isOpaque,
+                to: &custom
+            )
             return custom
         }
         #endif
+
+        let rkOffset = SIMD2<Float>(composedOffset.x, 1.0 - composedOffset.y - composedScale.y)
+        let rkTransform = MaterialParameterTypes.TextureCoordinateTransform(
+            offset: rkOffset,
+            scale: composedScale,
+            rotation: -baseRotation
+        )
         if var pbr = material as? PhysicallyBasedMaterial {
             pbr.textureCoordinateTransform = rkTransform
             return pbr
@@ -905,11 +974,13 @@ enum VRMMaterialRuntimeUpdater {
     }
 
     #if !os(visionOS) && canImport(Metal)
-    /// Generates a 2x1 raw RGBA8 `TextureResource` encoding key light direction (pixel 0)
-    /// and RGB tint scaled by 0.5 (pixel 1) for MToon's `metallic` texture slot.
-    static func makeLightingTexture(
+    static func makeMToonControlTexture(
         direction: SIMD3<Float>,
-        color: SIMD3<Float>
+        color: SIMD3<Float>,
+        uvScale: SIMD2<Float>,
+        uvOffset: SIMD2<Float>,
+        baseAlpha: Float,
+        isOpaque: Bool
     ) -> TextureResource? {
         let len = simd_length(direction)
         let dir = len > 1e-5 ? (direction / len) : VRMLightingComponent.defaultLightDirection
@@ -925,16 +996,24 @@ enum VRMMaterialRuntimeUpdater {
             toByte(color.y * 0.5),
             toByte(color.z * 0.5),
             255,
+            toByte(uvScale.x * 0.25),
+            toByte(uvScale.y * 0.25),
+            toByte(uvOffset.x * 0.5 + 0.5),
+            255,
+            toByte(uvOffset.y * 0.5 + 0.5),
+            toByte(baseAlpha),
+            isOpaque ? 255 : 0,
+            255,
         ]
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
               let cgImage = CGImage(
-                  width: 2,
+                  width: 4,
                   height: 1,
                   bitsPerComponent: 8,
                   bitsPerPixel: 32,
-                  bytesPerRow: 8,
+                  bytesPerRow: 16,
                   space: CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                   provider: provider,
                   decode: nil,
                   shouldInterpolate: false,
@@ -946,27 +1025,47 @@ enum VRMMaterialRuntimeUpdater {
         return try? TextureResource(image: cgImage, options: .init(semantic: .raw))
     }
 
-    static func applyLighting(
+    static func applyMToonControl(
         direction: SIMD3<Float>,
         color: SIMD3<Float>,
+        uvScale: SIMD2<Float>,
+        uvOffset: SIMD2<Float>,
+        baseAlpha: Float,
+        isOpaque: Bool,
         to material: inout CustomMaterial
     ) {
-        guard let tex = makeLightingTexture(direction: direction, color: color) else { return }
+        guard let tex = makeMToonControlTexture(
+            direction: direction,
+            color: color,
+            uvScale: uvScale,
+            uvOffset: uvOffset,
+            baseAlpha: baseAlpha,
+            isOpaque: isOpaque
+        ) else { return }
         material.metallic = CustomMaterial.Metallic(
             scale: material.metallic.scale,
             texture: CustomMaterial.Texture(tex)
         )
     }
 
-    static func applyLightingTexture(
-        _ texture: TextureResource,
+    static func applyMToonLighting(
+        direction: SIMD3<Float>,
+        color: SIMD3<Float>,
+        baseMaterial: VRMMaterial,
         to material: any Material
     ) -> any Material {
         guard var custom = material as? CustomMaterial else { return material }
-        custom.metallic = CustomMaterial.Metallic(
-            scale: custom.metallic.scale,
-            texture: CustomMaterial.Texture(texture)
-        )
+        if case .mtoon(let m) = baseMaterial {
+            applyMToonControl(
+                direction: direction,
+                color: color,
+                uvScale: m.textureScale,
+                uvOffset: m.textureOffset,
+                baseAlpha: m.baseColorFactor.w,
+                isOpaque: m.alphaMode == .opaque,
+                to: &custom
+            )
+        }
         return custom
     }
     #endif

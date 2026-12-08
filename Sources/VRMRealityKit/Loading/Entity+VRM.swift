@@ -182,13 +182,17 @@ public extension Entity {
                 ? headDescendantNodes
                 : nil
 
+            let nodeDet = pipeline.nodeGraph.modelMatrices[nodeIdx].decomposedTransform().scale
+            let invertWinding = (gltfNode.skin == nil) && (nodeDet.x * nodeDet.y * nodeDet.z < 0)
+            let initialMorphWeights = gltfNode.weights ?? document.gltf.meshes[meshIdx].weights
             let built = try VRMMeshBuilder.buildMesh(
                 meshIndex: meshIdx,
                 skinIndex: gltfNode.skin,
                 document: document,
                 builtMaterials: builtMaterials,
                 textures: textureCache,
-                firstPersonHeadNodes: splitHeadNodes
+                firstPersonHeadNodes: splitHeadNodes,
+                invertWinding: invertWinding
             )
 
             let jointNames: [String] = built.jointNodeIndices.enumerated().map { jIdx, nIdx in
@@ -204,6 +208,7 @@ public extension Entity {
                 renderOrderOffsets: [Int],
                 outlineMeshResource: MeshResource?,
                 outlineMaterials: [any Material],
+                outlineMaterialIndices: [Int],
                 role: VRMRenderMeshTagComponent.Role,
                 outlineRole: VRMRenderMeshTagComponent.Role,
                 nameSuffix: String,
@@ -264,7 +269,8 @@ public extension Entity {
                         nodeIndex: nodeIdx,
                         role: role,
                         entity: modelEntity,
-                        morphTargetNames: built.morphTargetNames
+                        morphTargetNames: built.morphTargetNames,
+                        defaultWeights: initialMorphWeights
                     ))
                 }
 
@@ -302,14 +308,11 @@ public extension Entity {
                             morphTargetNames: built.morphTargetNames
                         ))
                     }
-                    let outlineMatIndices = materialIndices.filter { idx in
-                        idx >= 0 && idx < builtMaterials.count && builtMaterials[idx].outline != nil
-                    }
                     materialBindings.append(VRMMaterialSlotBinding(
                         nodeIndex: nodeIdx,
                         role: outlineRole,
                         entity: outlineEntity,
-                        materialIndices: outlineMatIndices,
+                        materialIndices: outlineMaterialIndices,
                         baseMaterials: outlineMaterials
                     ))
                     modelEntity.addChild(outlineEntity)
@@ -351,6 +354,7 @@ public extension Entity {
                     renderOrderOffsets: built.renderOrderOffsets,
                     outlineMeshResource: built.outlineMeshResource,
                     outlineMaterials: built.outlineMaterials,
+                    outlineMaterialIndices: built.outlineMaterialIndices,
                     role: .primary,
                     outlineRole: .primaryOutline,
                     nameSuffix: isSkinned ? "_skinned" : "_mesh",
@@ -366,6 +370,7 @@ public extension Entity {
                     renderOrderOffsets: built.headRenderOrderOffsets,
                     outlineMeshResource: built.headOutlineMeshResource,
                     outlineMaterials: built.headOutlineMaterials,
+                    outlineMaterialIndices: built.headOutlineMaterialIndices,
                     role: .firstPersonHead,
                     outlineRole: .firstPersonHeadOutline,
                     nameSuffix: "_head",

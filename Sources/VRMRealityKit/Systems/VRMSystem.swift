@@ -42,6 +42,7 @@ struct VRMMorphMeshBinding {
     let role: VRMRenderMeshTagComponent.Role
     let entity: ModelEntity
     let morphTargetNames: [String]
+    let defaultWeights: [Float]
 }
 
 /// Resolved per-frame key light parameters applied to MToon `CustomMaterial`s.
@@ -93,8 +94,13 @@ final class VRMRuntimeState {
     private var lastSpringBoneResetCount: UInt64 = 0
     private var lastAnimationRevision: UInt64 = 0
     private var hasActiveMaterialOverrides = false
+    private var lastMaterialColorOverrides: [VRMMaterialColorOverride] = []
+    private var lastTextureTransformOverrides: [Int: VRMTextureTransformOverride] = [:]
+    private var forceReapplyMaterialOverrides = false
+    private var hasSyncedInitialRootTransform = false
     private var lastAppliedLighting: VRMResolvedLighting?
     private var debugRootEntity: Entity?
+    private var debugSphereMesh: MeshResource?
     private var debugJointEntities: [ModelEntity] = []
     private var debugColliderEntities: [ModelEntity] = []
     private var debugCapsuleTailEntities: [ModelEntity] = []
@@ -134,7 +140,12 @@ final class VRMRuntimeState {
 
         var clonedNodes: [Int: Entity] = [:]
         var clonedRenderMeshes: [VRMRenderMeshTagComponent: ModelEntity] = [:]
+        var orphanedDebugRoots: [Entity] = []
         func collect(_ entity: Entity) {
+            if entity.name == "VRMDebugGizmos" {
+                orphanedDebugRoots.append(entity)
+                return
+            }
             if let tag = entity.components[VRMNodeTagComponent.self] {
                 clonedNodes[tag.nodeIndex] = entity
             }
@@ -147,6 +158,9 @@ final class VRMRuntimeState {
             }
         }
         collect(clonedRoot)
+        for orphan in orphanedDebugRoots {
+            orphan.removeFromParent()
+        }
 
         let reboundSkinned: [VRMSkinnedMeshBinding] = skinnedBindings.compactMap { b in
             let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role)
@@ -168,7 +182,8 @@ final class VRMRuntimeState {
                 nodeIndex: b.nodeIndex,
                 role: b.role,
                 entity: target,
-                morphTargetNames: b.morphTargetNames
+                morphTargetNames: b.morphTargetNames,
+                defaultWeights: b.defaultWeights
             )
         }
         let reboundMaterial: [VRMMaterialSlotBinding] = materialBindings.compactMap { b in
@@ -193,7 +208,7 @@ final class VRMRuntimeState {
             )
         }
         let viewMode = clonedRoot.components[VRMComponent.self]?.viewMode ?? .thirdPerson
-        return VRMRuntimeState(
+        let clonedState = VRMRuntimeState(
             ownerEntity: clonedRoot,
             document: document,
             pipeline: freshPipeline,
@@ -205,6 +220,8 @@ final class VRMRuntimeState {
             firstPersonBindings: reboundFirstPerson,
             initialViewMode: viewMode
         )
+        clonedState.hasActiveMaterialOverrides = true
+        return clonedState
     }
 
     func update(
@@ -316,7 +333,14 @@ final class VRMRuntimeState {
 
     private func syncModelRootTransform(for rootEntity: Entity) {
         let matrix = rootEntity.transformMatrix(relativeTo: nil)
-        pipeline.nodeGraph.modelRootTransform = VRMMatrix4x4(matrix).decomposedTransform()
+        let rootTransform = VRMMatrix4x4(matrix).decomposedTransform()
+        pipeline.nodeGraph.modelRootTransform = rootTransform
+        if !hasSyncedInitialRootTransform {
+            hasSyncedInitialRootTransform = true
+            if simd_length_squared(rootTransform.translation) > 1e-4 {
+                pipeline.resetSpringBones()
+            }
+        }
     }
 
     private func syncNodeTransforms() {
@@ -377,7 +401,8 @@ final class VRMRuntimeState {
             var nameToWeight: [String: Float] = [:]
             nameToWeight.reserveCapacity(binding.morphTargetNames.count)
             for (idx, name) in binding.morphTargetNames.enumerated() {
-                nameToWeight[name] = morphWeights[VRMMorphTargetKey(node: binding.nodeIndex, index: idx)] ?? 0.0
+                let defaultW = idx < binding.defaultWeights.count ? binding.defaultWeights[idx] : 0.0
+                nameToWeight[name] = morphWeights[VRMMorphTargetKey(node: binding.nodeIndex, index: idx)] ?? defaultW
             }
 
             if var comp = binding.entity.components[BlendShapeWeightsComponent.self] {
@@ -404,8 +429,24 @@ final class VRMRuntimeState {
                 binding.entity.components.set(modelComp)
             }
             hasActiveMaterialOverrides = false
+            lastMaterialColorOverrides = []
+            lastTextureTransformOverrides = [:]
+            forceReapplyMaterialOverrides = false
             return
         }
+
+        if !forceReapplyMaterialOverrides,
+           hasActiveMaterialOverrides,
+           eval.materialColorOverrides == lastMaterialColorOverrides,
+           eval.textureTransformOverrides == lastTextureTransformOverrides {
+            return
+        }
+        lastMaterialColorOverrides = eval.materialColorOverrides
+        lastTextureTransformOverrides = eval.textureTransformOverrides
+        forceReapplyMaterialOverrides = false
+
+        let lightDir = lastAppliedLighting?.direction ?? VRMLightingComponent.defaultLightDirection
+        let lightCol = lastAppliedLighting?.color ?? SIMD3<Float>(1, 1, 1)
 
         for binding in materialBindings {
             guard var modelComp = binding.entity.components[ModelComponent.self] else { continue }
@@ -413,7 +454,7 @@ final class VRMRuntimeState {
             var changed = false
 
             for (slotIdx, matIdx) in binding.materialIndices.enumerated() {
-                guard matIdx >= 0, matIdx < document.materials.count else { continue }
+                guard slotIdx < updated.count, matIdx >= 0, matIdx < document.materials.count else { continue }
                 let slotOverrides = eval.materialColorOverrides.filter { $0.material == matIdx }
                 if !slotOverrides.isEmpty {
                     let isOutline = (binding.role == .primaryOutline || binding.role == .firstPersonHeadOutline)
@@ -430,18 +471,20 @@ final class VRMRuntimeState {
                     updated[slotIdx] = VRMMaterialRuntimeUpdater.applyTextureTransform(
                         uvOverride,
                         to: updated[slotIdx],
-                        baseMaterial: document.materials[matIdx]
+                        baseMaterial: document.materials[matIdx],
+                        lightDirection: lightDir,
+                        lightColor: lightCol
                     )
                     changed = true
                 }
             }
 
-            if changed {
+            if changed || hasActiveMaterialOverrides {
                 modelComp.materials = updated
                 binding.entity.components.set(modelComp)
-                hasActiveMaterialOverrides = true
             }
         }
+        hasActiveMaterialOverrides = true
     }
 
     private func syncLighting(for entity: Entity, sceneDirectionalLight: VRMResolvedLighting?) {
@@ -471,31 +514,29 @@ final class VRMRuntimeState {
         }
         lastAppliedLighting = resolved
 
-        guard let lightTex = VRMMaterialRuntimeUpdater.makeLightingTexture(
-            direction: resolved.direction,
-            color: resolved.color
-        ) else {
-            return
-        }
-
         for i in materialBindings.indices {
             let role = materialBindings[i].role
             guard role == .primary || role == .firstPersonHead else { continue }
             var updatedBase = materialBindings[i].baseMaterials
             var changed = false
-            for slotIdx in updatedBase.indices {
-                if updatedBase[slotIdx] is CustomMaterial {
-                    updatedBase[slotIdx] = VRMMaterialRuntimeUpdater.applyLightingTexture(
-                        lightTex,
-                        to: updatedBase[slotIdx]
-                    )
-                    changed = true
-                }
+            for (slotIdx, matIdx) in materialBindings[i].materialIndices.enumerated() {
+                guard slotIdx < updatedBase.count,
+                      matIdx >= 0, matIdx < document.materials.count,
+                      updatedBase[slotIdx] is CustomMaterial
+                else { continue }
+                updatedBase[slotIdx] = VRMMaterialRuntimeUpdater.applyMToonLighting(
+                    direction: resolved.direction,
+                    color: resolved.color,
+                    baseMaterial: document.materials[matIdx],
+                    to: updatedBase[slotIdx]
+                )
+                changed = true
             }
             if changed {
                 materialBindings[i].baseMaterials = updatedBase
-                if !hasActiveMaterialOverrides,
-                   var modelComp = materialBindings[i].entity.components[ModelComponent.self] {
+                if hasActiveMaterialOverrides {
+                    forceReapplyMaterialOverrides = true
+                } else if var modelComp = materialBindings[i].entity.components[ModelComponent.self] {
                     modelComp.materials = updatedBase
                     materialBindings[i].entity.components.set(modelComp)
                 }
@@ -522,7 +563,14 @@ final class VRMRuntimeState {
             root = created
         }
 
-        let unitSphere = MeshResource.generateSphere(radius: 1.0)
+        let unitSphere: MeshResource
+        if let cached = debugSphereMesh {
+            unitSphere = cached
+        } else {
+            let created = MeshResource.generateSphere(radius: 1.0)
+            debugSphereMesh = created
+            unitSphere = created
+        }
 
         // 1. SpringBone joints
         if debug.showsSpringBoneJoints {
@@ -547,8 +595,11 @@ final class VRMRuntimeState {
                 if idx < joints.count {
                     let j = joints[idx]
                     ent.isEnabled = true
-                    ent.position = pipeline.nodeGraph.modelMatrices[j.node].transformPoint(.zero)
-                    ent.scale = SIMD3<Float>(repeating: j.radius)
+                    let jMat = pipeline.nodeGraph.modelMatrices[j.node]
+                    let jScale = jMat.decomposedTransform().scale
+                    let maxJScale = max(abs(jScale.x), max(abs(jScale.y), abs(jScale.z)))
+                    ent.position = jMat.transformPoint(.zero)
+                    ent.scale = SIMD3<Float>(repeating: j.radius * maxJScale)
                 } else {
                     ent.isEnabled = false
                 }
@@ -608,9 +659,11 @@ final class VRMRuntimeState {
                     tailEnt.isEnabled = true
                     tailEnt.position = nodeMat.transformPoint(tail)
                     tailEnt.scale = SIMD3<Float>(repeating: r)
-                case .plane(let offset, _):
+                case .plane(let offset, let normal):
                     ent.isEnabled = true
                     ent.position = nodeMat.transformPoint(offset)
+                    let modelN = vrmNormalize(nodeMat.transformNormal(normal), fallback: SIMD3<Float>(0, 1, 0))
+                    ent.orientation = VRMQuaternion(from: SIMD3<Float>(0, 1, 0), to: modelN).simdQuat
                     ent.scale = SIMD3<Float>(0.15, 0.004, 0.15)
                     tailEnt.isEnabled = false
                 }
@@ -646,6 +699,12 @@ public final class VRMSystem: System {
     @MainActor
     private static var isRegistered = false
 
+    @MainActor
+    internal static var lastSceneDirectionalLight: VRMResolvedLighting?
+
+    @MainActor
+    internal static var lastSceneExternalColliders: [VRMExternalSpringBoneCollider] = []
+
     public required init(scene: Scene) {}
 
     /// Registers all VRM RealityKit components and `VRMSystem` once.
@@ -675,10 +734,11 @@ public final class VRMSystem: System {
     public func update(context: SceneUpdateContext) {
         let dt = Float(context.deltaTime)
         let (sceneLight, sceneColliders): (VRMResolvedLighting?, [VRMExternalSpringBoneCollider]) = MainActor.assumeIsolated {
-            (
-                Self.resolvePrimaryDirectionalLight(in: context),
-                Self.resolveSceneExternalColliders(in: context)
-            )
+            let light = Self.resolvePrimaryDirectionalLight(in: context)
+            let cols = Self.resolveSceneExternalColliders(in: context)
+            Self.lastSceneDirectionalLight = light
+            Self.lastSceneExternalColliders = cols
+            return (light, cols)
         }
         for entity in context.entities(matching: Self.query, updatingSystemWhen: .rendering) {
             guard let vrmComp = entity.components[VRMComponent.self],

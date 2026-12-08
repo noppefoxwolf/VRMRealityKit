@@ -87,15 +87,21 @@ public struct VRMExpressionRuntime: Sendable {
             }
         }
 
-        // Merge LookAt expression weights (respecting isBinary if configured on the LookAt expression)
+        // Merge LookAt expression weights (respecting isBinary and overrideBlink/overrideMouth)
         for (preset, w) in additionalLookAtWeights where w > 0 {
             let key = VRMExpressionKey.preset(preset)
             let existing = quantizedWeights[key] ?? 0
             let combined = min(max(existing + w, 0), 1)
+            let quantized: Float
             if let expr = expressions[key], expr.isBinary {
-                quantizedWeights[key] = combined > 0.5 ? 1.0 : 0.0
+                quantized = combined > 0.5 ? 1.0 : 0.0
             } else {
-                quantizedWeights[key] = combined
+                quantized = combined
+            }
+            quantizedWeights[key] = quantized
+            if quantized > 0, let expr = expressions[key] {
+                blinkMultiplier = applyOverride(expr.overrideBlink, weight: quantized, current: blinkMultiplier)
+                mouthMultiplier = applyOverride(expr.overrideMouth, weight: quantized, current: mouthMultiplier)
             }
         }
 
@@ -130,12 +136,11 @@ public struct VRMExpressionRuntime: Sendable {
         var materialColorOverrides: [VRMMaterialColorOverride] = []
         var textureTransformOverrides: [Int: VRMTextureTransformOverride] = [:]
 
-        for (key, weight) in effectiveWeights {
+        for (key, weight) in effectiveWeights.sorted(by: { $0.key.name < $1.key.name }) {
             guard let expr = expressions[key] else { continue }
             for bind in expr.morphTargetBinds {
                 let targetKey = VRMMorphTargetKey(node: bind.node, index: bind.index)
-                let updated = (morphWeights[targetKey] ?? 0) + bind.weight * weight
-                morphWeights[targetKey] = min(max(updated, 0), 1)
+                morphWeights[targetKey] = (morphWeights[targetKey] ?? 0) + bind.weight * weight
             }
             for colorBind in expr.materialColorBinds {
                 materialColorOverrides.append(VRMMaterialColorOverride(
@@ -157,6 +162,10 @@ public struct VRMExpressionRuntime: Sendable {
                 current.offset += uvBind.offset * weight
                 textureTransformOverrides[uvBind.material] = current
             }
+        }
+
+        for targetKey in morphWeights.keys {
+            morphWeights[targetKey] = min(max(morphWeights[targetKey] ?? 0, 0), 1)
         }
 
         return VRMExpressionEvaluation(
