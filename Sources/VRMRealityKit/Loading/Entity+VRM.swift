@@ -305,7 +305,8 @@ public extension Entity {
                             nodeIndex: nodeIdx,
                             role: outlineRole,
                             entity: outlineEntity,
-                            morphTargetNames: built.morphTargetNames
+                            morphTargetNames: built.morphTargetNames,
+                            defaultWeights: initialMorphWeights
                         ))
                     }
                     materialBindings.append(VRMMaterialSlotBinding(
