@@ -95,8 +95,8 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
 
     // 1. Lit & Shade colors
     half4 baseSample = params.textures().base_color().sample(texSampler, uv);
-    float4 baseTint = float4(params.material_constants().base_color_tint());
-    float4 litColor = float4(baseSample) * baseTint;
+    float3 baseTint = float3(params.material_constants().base_color_tint());
+    float4 litColor = float4(float3(baseSample.rgb) * baseTint, float(baseSample.a));
 
     if (alphaCutoff >= 0.0f && litColor.a < alphaCutoff) {
         discard_fragment();
@@ -180,8 +180,8 @@ void mtoonOutlineSurfaceShader(realitykit::surface_parameters params) {
     float alphaCutoff = customVal.w;
 
     half4 baseSample = params.textures().base_color().sample(texSampler, uv);
-    float4 baseTint = float4(params.material_constants().base_color_tint());
-    float4 litColor = float4(baseSample) * baseTint;
+    float3 baseTint = float3(params.material_constants().base_color_tint());
+    float4 litColor = float4(float3(baseSample.rgb) * baseTint, float(baseSample.a));
     if (alphaCutoff >= 0.0f && litColor.a < alphaCutoff) {
         discard_fragment();
     }
