@@ -34,7 +34,8 @@ public struct VRMSpringBoneRuntime: Sendable {
         let childNode: Int?
         let initialLocalRotation: VRMQuaternion
         let boneAxis: SIMD3<Float>
-        let boneLength: Float
+        /// Bone length in the joint's local rest space (scaled dynamically by world scale each frame).
+        let localBoneLength: Float
         var prevTail: SIMD3<Float>
         var currentTail: SIMD3<Float>
     }
@@ -42,6 +43,7 @@ public struct VRMSpringBoneRuntime: Sendable {
     private struct SpringChainState: Sendable {
         let centerNode: Int?
         let colliderIndices: [Int]
+        let rootDepth: Int
         var joints: [JointState]
     }
 
@@ -101,6 +103,9 @@ public struct VRMSpringBoneRuntime: Sendable {
 
                 let headWorld = graph.worldPosition(of: nodeIdx)
                 let parentWorldRot = graph.parentWorldRotation(of: nodeIdx)
+                let jointScale = Self.maxWorldScale(of: graph.worldMatrices[nodeIdx])
+                let worldBoneLength = max(state.localBoneLength * jointScale, 1e-4)
+                let worldHitRadius = state.joint.hitRadius * jointScale
 
                 let currentTailWorld = toWorld(state.currentTail, centerNode: centerNode, graph: graph)
                 let prevTailWorld = toWorld(state.prevTail, centerNode: centerNode, graph: graph)
@@ -118,9 +123,9 @@ public struct VRMSpringBoneRuntime: Sendable {
                     * (state.joint.gravityPower * configuration.gravityScale)
                 let external = (gravity + configuration.externalForce) * dt
 
-                // 4. Integrate & enforce bone length
+                // 4. Integrate & enforce world-scaled bone length
                 var nextTail = currentTailWorld + inertia + stiffness + external
-                nextTail = headWorld + vrmNormalize(nextTail - headWorld, fallback: restDirWorld) * state.boneLength
+                nextTail = headWorld + vrmNormalize(nextTail - headWorld, fallback: restDirWorld) * worldBoneLength
 
                 // 5. Resolve sphere, capsule, plane, and inside collisions
                 for colIdx in colliderIndices {
@@ -130,8 +135,8 @@ public struct VRMSpringBoneRuntime: Sendable {
                     nextTail = resolveCollisionShape(
                         tail: nextTail,
                         head: headWorld,
-                        boneLength: state.boneLength,
-                        hitRadius: state.joint.hitRadius,
+                        boneLength: worldBoneLength,
+                        hitRadius: worldHitRadius,
                         shape: collider.shape,
                         colliderMatrix: graph.worldMatrices[collider.node]
                     )
@@ -140,14 +145,14 @@ public struct VRMSpringBoneRuntime: Sendable {
                     nextTail = resolveCollisionShape(
                         tail: nextTail,
                         head: headWorld,
-                        boneLength: state.boneLength,
-                        hitRadius: state.joint.hitRadius,
+                        boneLength: worldBoneLength,
+                        hitRadius: worldHitRadius,
                         shape: extCol.shape,
                         colliderMatrix: .identity
                     )
                 }
 
-                // 6. Store updated Verlet history (in center or world space)
+                // 6. Store updated Verlet history (in center or world space using exact affine inverse)
                 chains[chainIdx].joints[jIdx].prevTail = toCenterSpace(currentTailWorld, centerNode: centerNode, graph: graph)
                 chains[chainIdx].joints[jIdx].currentTail = toCenterSpace(nextTail, centerNode: centerNode, graph: graph)
 
@@ -159,7 +164,7 @@ public struct VRMSpringBoneRuntime: Sendable {
                 let newLocalRot = (parentWorldRot.inverse * deltaWorldRot * worldRestRot).normalized
 
                 graph.localTransforms[nodeIdx].rotation = newLocalRot
-                graph.updateWorldTransforms()
+                graph.updateWorldTransforms(from: nodeIdx)
             }
         }
     }
@@ -172,10 +177,12 @@ public struct VRMSpringBoneRuntime: Sendable {
         shape: VRMSpringBoneColliderShape,
         colliderMatrix colMatrix: VRMMatrix4x4
     ) -> SIMD3<Float> {
+        let colScale = Self.maxWorldScale(of: colMatrix)
+
         switch shape {
         case .sphere(let offset, let radius):
             let center = colMatrix.transformPoint(offset)
-            let minDist = radius + hitRadius
+            let minDist = radius * colScale + hitRadius
             let diff = tail - center
             let distSq = vrmLengthSquared(diff)
             if distSq < minDist * minDist {
@@ -189,7 +196,7 @@ public struct VRMSpringBoneRuntime: Sendable {
             let p0 = colMatrix.transformPoint(offset)
             let p1 = colMatrix.transformPoint(capsuleTail)
             let closest = closestPointOnSegment(point: tail, a: p0, b: p1)
-            let minDist = radius + hitRadius
+            let minDist = radius * colScale + hitRadius
             let diff = tail - closest
             let distSq = vrmLengthSquared(diff)
             if distSq < minDist * minDist {
@@ -201,7 +208,7 @@ public struct VRMSpringBoneRuntime: Sendable {
 
         case .plane(let offset, let normal):
             let origin = colMatrix.transformPoint(offset)
-            let worldNormal = vrmNormalize(colMatrix.transformDirection(normal), fallback: SIMD3<Float>(0, 1, 0))
+            let worldNormal = colMatrix.transformNormal(normal)
             let dist = vrmDot(tail - origin, worldNormal) - hitRadius
             if dist < 0 {
                 let pushed = tail - worldNormal * dist
@@ -211,7 +218,7 @@ public struct VRMSpringBoneRuntime: Sendable {
 
         case .sphereInside(let offset, let radius):
             let center = colMatrix.transformPoint(offset)
-            let maxDist = max(radius - hitRadius, 0)
+            let maxDist = max(radius * colScale - hitRadius, 0)
             let diff = tail - center
             let distSq = vrmLengthSquared(diff)
             if distSq > maxDist * maxDist {
@@ -225,7 +232,7 @@ public struct VRMSpringBoneRuntime: Sendable {
             let p0 = colMatrix.transformPoint(offset)
             let p1 = colMatrix.transformPoint(capsuleTail)
             let closest = closestPointOnSegment(point: tail, a: p0, b: p1)
-            let maxDist = max(radius - hitRadius, 0)
+            let maxDist = max(radius * colScale - hitRadius, 0)
             let diff = tail - closest
             let distSq = vrmLengthSquared(diff)
             if distSq > maxDist * maxDist {
@@ -252,9 +259,26 @@ public struct VRMSpringBoneRuntime: Sendable {
 
     private func toCenterSpace(_ worldPoint: SIMD3<Float>, centerNode: Int?, graph: VRMNodeGraph) -> SIMD3<Float> {
         guard let c = centerNode, c >= 0, c < graph.nodeCount else { return worldPoint }
-        let cPos = graph.worldPosition(of: c)
-        let cRot = graph.worldRotation(of: c)
-        return cRot.inverse.act(worldPoint - cPos)
+        return graph.worldMatrices[c].inverse.transformPoint(worldPoint)
+    }
+
+    private static func maxWorldScale(of matrix: VRMMatrix4x4) -> Float {
+        let sx = vrmLength(SIMD3<Float>(matrix.c0.x, matrix.c0.y, matrix.c0.z))
+        let sy = vrmLength(SIMD3<Float>(matrix.c1.x, matrix.c1.y, matrix.c1.z))
+        let sz = vrmLength(SIMD3<Float>(matrix.c2.x, matrix.c2.y, matrix.c2.z))
+        return max(max(sx, max(sy, sz)), 1e-4)
+    }
+
+    private static func ancestorDepth(of nodeIndex: Int, parents: [Int?]) -> Int {
+        var depth = 0
+        var curr = nodeIndex
+        var guardSteps = 0
+        while curr >= 0, curr < parents.count, let parent = parents[curr], guardSteps < parents.count {
+            depth += 1
+            curr = parent
+            guardSteps += 1
+        }
+        return depth
     }
 
     private static func buildChains(from springBone: VRMSpringBone, graph: VRMNodeGraph) -> [SpringChainState] {
@@ -281,25 +305,24 @@ public struct VRMSpringBoneRuntime: Sendable {
                 let headWorld = graph.worldPosition(of: nodeIdx)
                 let tailWorld: SIMD3<Float>
                 let boneAxis: SIMD3<Float>
-                let boneLength: Float
+                let localBoneLength: Float
 
                 if let cIdx = childNode, cIdx >= 0, cIdx < graph.nodeCount {
                     tailWorld = graph.worldPosition(of: cIdx)
-                    let localChildPos = graph.restTransforms[cIdx].translation
-                    boneLength = max(vrmLength(tailWorld - headWorld), 1e-4)
-                    boneAxis = vrmNormalize(localChildPos, fallback: SIMD3<Float>(0, -1, 0))
+                    // Transform tail into head's local rest space (works for both direct and non-direct descendants)
+                    let localTail = graph.worldMatrices[nodeIdx].inverse.transformPoint(tailWorld)
+                    localBoneLength = max(vrmLength(localTail), 1e-4)
+                    boneAxis = vrmNormalize(localTail, fallback: SIMD3<Float>(0, -1, 0))
                 } else {
-                    // Single-joint spring fallback: virtual 7cm tail along -Y
-                    boneLength = 0.07
+                    // Single-joint spring fallback: virtual 7cm tail along -Y in local space
+                    localBoneLength = 0.07
                     boneAxis = SIMD3<Float>(0, -1, 0)
-                    tailWorld = headWorld + graph.worldRotation(of: nodeIdx).act(boneAxis) * boneLength
+                    tailWorld = graph.worldMatrices[nodeIdx].transformPoint(boneAxis * localBoneLength)
                 }
 
                 let initialTail: SIMD3<Float>
                 if let c = spring.center, c >= 0, c < graph.nodeCount {
-                    let cPos = graph.worldPosition(of: c)
-                    let cRot = graph.worldRotation(of: c)
-                    initialTail = cRot.inverse.act(tailWorld - cPos)
+                    initialTail = graph.worldMatrices[c].inverse.transformPoint(tailWorld)
                 } else {
                     initialTail = tailWorld
                 }
@@ -309,20 +332,23 @@ public struct VRMSpringBoneRuntime: Sendable {
                     childNode: childNode,
                     initialLocalRotation: graph.restTransforms[nodeIdx].rotation,
                     boneAxis: boneAxis,
-                    boneLength: boneLength,
+                    localBoneLength: localBoneLength,
                     prevTail: initialTail,
                     currentTail: initialTail
                 ))
             }
 
             if !jointStates.isEmpty {
+                let rootDepth = ancestorDepth(of: jointStates[0].joint.node, parents: graph.parents)
                 result.append(SpringChainState(
                     centerNode: spring.center,
                     colliderIndices: colliderIndices,
+                    rootDepth: rootDepth,
                     joints: jointStates
                 ))
             }
         }
-        return result
+        // Sort chains by ancestor depth so parent chains always simulate before child chains
+        return result.sorted { $0.rootDepth < $1.rootDepth }
     }
 }

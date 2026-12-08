@@ -623,24 +623,26 @@ public enum VRMLoaderCore {
             )
             let centerNode: Int? = (bg.center ?? -1) >= 0 ? bg.center : nil
             for rootBone in bg.bones {
-                let chainNodes = expandBoneChain(rootNode: rootBone, nodes: gltf.nodes)
-                let joints = chainNodes.map { nodeIdx in
-                    VRMSpringBoneJoint(
-                        node: nodeIdx,
-                        hitRadius: bg.hitRadius ?? 0.02,
-                        stiffness: bg.stiffiness ?? 1.0,
-                        gravityPower: bg.gravityPower ?? 0.0,
-                        gravityDir: gravityDir1,
-                        dragForce: bg.dragForce ?? 0.4
-                    )
-                }
-                if !joints.isEmpty {
-                    springs.append(VRMSpringBoneSpring(
-                        name: bg.comment,
-                        joints: joints,
-                        colliderGroups: bg.colliderGroups,
-                        center: centerNode
-                    ))
+                let branches = expandBoneBranches(rootNode: rootBone, nodes: gltf.nodes)
+                for chainNodes in branches {
+                    let joints = chainNodes.map { nodeIdx in
+                        VRMSpringBoneJoint(
+                            node: nodeIdx,
+                            hitRadius: bg.hitRadius ?? 0.02,
+                            stiffness: bg.stiffiness ?? 1.0,
+                            gravityPower: bg.gravityPower ?? 0.0,
+                            gravityDir: gravityDir1,
+                            dragForce: bg.dragForce ?? 0.4
+                        )
+                    }
+                    if !joints.isEmpty {
+                        springs.append(VRMSpringBoneSpring(
+                            name: bg.comment,
+                            joints: joints,
+                            colliderGroups: bg.colliderGroups,
+                            center: centerNode
+                        ))
+                    }
                 }
             }
         }
@@ -648,21 +650,26 @@ public enum VRMLoaderCore {
         return VRMSpringBone(colliders: colliders, colliderGroups: colliderGroups, springs: springs)
     }
 
-    /// VRM 0.x specifies only root bones; UniVRM traverses the first child recursively down the chain.
-    private static func expandBoneChain(rootNode: Int, nodes: [GLTFNode]) -> [Int] {
-        var chain: [Int] = []
-        var current = rootNode
-        var visited = Set<Int>()
-        while current >= 0, current < nodes.count, !visited.contains(current) {
-            visited.insert(current)
-            chain.append(current)
-            if let next = nodes[current].children.first {
-                current = next
+    /// VRM 0.x specifies only root bones; expands every root-to-leaf child branch into separate VRM 1.0 springs.
+    private static func expandBoneBranches(rootNode: Int, nodes: [GLTFNode]) -> [[Int]] {
+        guard rootNode >= 0, rootNode < nodes.count else { return [] }
+        var branches: [[Int]] = []
+        func dfs(_ node: Int, path: [Int], visited: Set<Int>) {
+            guard node >= 0, node < nodes.count, !visited.contains(node) else { return }
+            var nextVisited = visited
+            nextVisited.insert(node)
+            let nextPath = path + [node]
+            let validChildren = nodes[node].children.filter { $0 >= 0 && $0 < nodes.count && !nextVisited.contains($0) }
+            if validChildren.isEmpty {
+                branches.append(nextPath)
             } else {
-                break
+                for child in validChildren {
+                    dfs(child, path: nextPath, visited: nextVisited)
+                }
             }
         }
-        return chain
+        dfs(rootNode, path: [], visited: [])
+        return branches
     }
 
     private static func migrateVRM0Materials(

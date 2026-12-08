@@ -42,7 +42,7 @@ public struct VRMUpdatePipeline: Sendable {
             leftEyeNode: document.humanoid.nodeIndex(for: .leftEye),
             rightEyeNode: document.humanoid.nodeIndex(for: .rightEye)
         )
-        self.constraints = try VRMNodeConstraintRuntime(constraints: document.nodeConstraints)
+        self.constraints = try VRMNodeConstraintRuntime(constraints: document.nodeConstraints, nodeParents: graph.parents)
         self.springBone = VRMSpringBoneRuntime(
             springBone: document.springBone,
             graph: graph,

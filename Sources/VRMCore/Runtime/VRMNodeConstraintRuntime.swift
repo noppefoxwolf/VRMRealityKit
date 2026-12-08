@@ -4,8 +4,11 @@ import Foundation
 public struct VRMNodeConstraintRuntime: Sendable {
     public let orderedConstraints: [VRMNodeConstraint]
 
-    public init(constraints: [VRMNodeConstraint]) throws {
-        self.orderedConstraints = try Self.topologicalSort(constraints)
+    public init(
+        constraints: [VRMNodeConstraint],
+        nodeParents: [Int?]? = nil
+    ) throws {
+        self.orderedConstraints = try Self.topologicalSort(constraints, nodeParents: nodeParents)
     }
 
     public func apply(to graph: inout VRMNodeGraph) {
@@ -39,29 +42,75 @@ public struct VRMNodeConstraintRuntime: Sendable {
                 targetLocalRot = VRMQuaternion.slerp(dstRest, fullTarget, t: weight)
 
             case .aim(_, let axis, let weight):
-                let dstWorldPos = graph.worldPosition(of: dst)
-                let srcWorldPos = graph.worldPosition(of: src)
-                let toVec = srcWorldPos - dstWorldPos
+                // Evaluate in VRM Model Space (independent of modelRootTransform non-uniform scale or reflection)
+                let dstModelPos = graph.modelMatrices[dst].transformPoint(.zero)
+                let srcModelPos = graph.modelMatrices[src].transformPoint(.zero)
+                let toVec = srcModelPos - dstModelPos
                 guard vrmLengthSquared(toVec) > 1e-10 else { continue }
-                let dstParentWorldRot = graph.parentWorldRotation(of: dst)
-                let fromVec = (dstParentWorldRot * dstRest).act(axis.vector)
+                let dstParentModelRot: VRMQuaternion
+                if let parent = graph.parents[dst], parent >= 0, parent < graph.nodeCount {
+                    dstParentModelRot = graph.modelMatrices[parent].decomposedTransform().rotation.normalized
+                } else {
+                    dstParentModelRot = .identity
+                }
+                let fromVec = (dstParentModelRot * dstRest).act(axis.vector)
                 let fromTo = VRMQuaternion(from: fromVec, to: vrmNormalize(toVec))
-                let fullLocal = (dstParentWorldRot.inverse * fromTo * dstParentWorldRot * dstRest).normalized
+                let fullLocal = (dstParentModelRot.inverse * fromTo * dstParentModelRot * dstRest).normalized
                 targetLocalRot = VRMQuaternion.slerp(dstRest, fullLocal, t: weight)
             }
 
             graph.localTransforms[dst].rotation = targetLocalRot
-            graph.updateWorldTransforms()
+            graph.updateWorldTransforms(from: dst)
         }
     }
 
-    private static func topologicalSort(_ constraints: [VRMNodeConstraint]) throws -> [VRMNodeConstraint] {
+    private static func topologicalSort(
+        _ constraints: [VRMNodeConstraint],
+        nodeParents: [Int?]?
+    ) throws -> [VRMNodeConstraint] {
         var byDst: [Int: VRMNodeConstraint] = [:]
         for c in constraints {
             if c.destinationNode == c.kind.sourceNode {
                 throw VRMError.cyclicNodeConstraint([c.destinationNode])
             }
             byDst[c.destinationNode] = c
+        }
+
+        // Collect all constrained nodes that `c` depends on (direct source + constrained ancestors in node hierarchy)
+        func dependencies(of c: VRMNodeConstraint) -> [Int] {
+            var deps: [Int] = []
+            var seen = Set<Int>()
+
+            func appendIfConstrained(_ node: Int) {
+                if byDst[node] != nil, seen.insert(node).inserted {
+                    deps.append(node)
+                }
+            }
+
+            let src = c.kind.sourceNode
+            appendIfConstrained(src)
+
+            if let parents = nodeParents {
+                // Walk ancestors of src: if an ancestor is constrained, it affects src's world/model transform
+                var curr = src
+                var steps = 0
+                while curr >= 0, curr < parents.count, let parent = parents[curr], steps < parents.count {
+                    appendIfConstrained(parent)
+                    curr = parent
+                    steps += 1
+                }
+                // For .aim, walk ancestors of dst too so dst's parent model transform is up to date
+                if case .aim = c.kind {
+                    var dstCurr = c.destinationNode
+                    var dstSteps = 0
+                    while dstCurr >= 0, dstCurr < parents.count, let parent = parents[dstCurr], dstSteps < parents.count {
+                        appendIfConstrained(parent)
+                        dstCurr = parent
+                        dstSteps += 1
+                    }
+                }
+            }
+            return deps
         }
 
         // State: 0 = unvisited, 1 = visiting, 2 = visited
@@ -76,9 +125,11 @@ public struct VRMNodeConstraintRuntime: Sendable {
                 throw VRMError.cyclicNodeConstraint(path + [dst])
             }
             state[dst] = 1
-            let src = c.kind.sourceNode
-            if byDst[src] != nil {
-                try visit(src, path: path + [dst])
+            for dep in dependencies(of: c) {
+                if dep == dst {
+                    throw VRMError.cyclicNodeConstraint(path + [dst, dep])
+                }
+                try visit(dep, path: path + [dst])
             }
             state[dst] = 2
             result.append(c)
