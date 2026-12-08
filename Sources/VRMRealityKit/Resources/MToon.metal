@@ -59,13 +59,13 @@ inline float2 mtoonMatcapUV(float3 normal, float3 viewDir) {
 /// - `specular`: MatCap texture (or 1x1 black when disabled)
 /// - `roughness`: Rim multiply / parametric rim color texture (or 1x1 black when disabled)
 /// - `ambient_occlusion`: packed aux texture (`G - R` = signed `shadingShiftTexture.R * scale`, `B` = UV animation mask)
-/// - `metallic` texture (12x1 raw, single-channel-safe grayscale):
+/// - `metallic` texture (16x1 raw, single-channel-safe grayscale):
 ///   - pixels 0..2: key light direction (`L * 0.5 + 0.5`)
 ///   - pixels 3..5: key light linear RGB (`color * 0.5`)
-///   - pixels 6..7: `uvScale / 4`
-///   - pixels 8..9: `uvOffset * 0.5 + 0.5`
-///   - pixel 10: `baseColorFactor.a`
-///   - pixel 11: `isOpaque ? 1 : 0`
+///   - pixels 6..9: 16-bit `uvScale / 4` (hi, lo pairs; exact for 1.0)
+///   - pixels 10..13: 16-bit `uvOffset / 4 + 0.5` (hi, lo pairs; exact for 0.0, +/-0.25, +/-0.5, +/-0.75)
+///   - pixel 14: `baseColorFactor.a`
+///   - pixel 15: `isOpaque ? 1 : 0`
 ///
 /// Scalar / vector parameter bindings:
 /// - `custom.value`: `(shadingShiftFactor, shadingToonyFactor, parametricRimFresnelPowerFactor, alphaCutoff)`
@@ -81,26 +81,36 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     constexpr sampler clampSampler(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
     constexpr sampler nearestClamp(coord::normalized, address::clamp_to_edge, filter::nearest);
 
-    // Decode 12x1 single-channel-safe control texture (key light + UV transform + baseAlpha + opaque flag)
+    // Decode 16x1 single-channel-safe control texture (key light + 16-bit exact UV transform + baseAlpha + opaque)
     auto ctrlTex = params.textures().metallic();
-    float ctrlLx   = float(ctrlTex.sample(nearestClamp, float2( 0.5f / 12.0f, 0.5f)).r);
-    float ctrlLy   = float(ctrlTex.sample(nearestClamp, float2( 1.5f / 12.0f, 0.5f)).r);
-    float ctrlLz   = float(ctrlTex.sample(nearestClamp, float2( 2.5f / 12.0f, 0.5f)).r);
-    float ctrlCr   = float(ctrlTex.sample(nearestClamp, float2( 3.5f / 12.0f, 0.5f)).r);
-    float ctrlCg   = float(ctrlTex.sample(nearestClamp, float2( 4.5f / 12.0f, 0.5f)).r);
-    float ctrlCb   = float(ctrlTex.sample(nearestClamp, float2( 5.5f / 12.0f, 0.5f)).r);
-    float ctrlSx   = float(ctrlTex.sample(nearestClamp, float2( 6.5f / 12.0f, 0.5f)).r);
-    float ctrlSy   = float(ctrlTex.sample(nearestClamp, float2( 7.5f / 12.0f, 0.5f)).r);
-    float ctrlOx   = float(ctrlTex.sample(nearestClamp, float2( 8.5f / 12.0f, 0.5f)).r);
-    float ctrlOy   = float(ctrlTex.sample(nearestClamp, float2( 9.5f / 12.0f, 0.5f)).r);
-    float baseAlpha = float(ctrlTex.sample(nearestClamp, float2(10.5f / 12.0f, 0.5f)).r);
-    bool isOpaque   = float(ctrlTex.sample(nearestClamp, float2(11.5f / 12.0f, 0.5f)).r) > 0.5f;
+    float ctrlLx   = float(ctrlTex.sample(nearestClamp, float2( 0.5f / 16.0f, 0.5f)).r);
+    float ctrlLy   = float(ctrlTex.sample(nearestClamp, float2( 1.5f / 16.0f, 0.5f)).r);
+    float ctrlLz   = float(ctrlTex.sample(nearestClamp, float2( 2.5f / 16.0f, 0.5f)).r);
+    float ctrlCr   = float(ctrlTex.sample(nearestClamp, float2( 3.5f / 16.0f, 0.5f)).r);
+    float ctrlCg   = float(ctrlTex.sample(nearestClamp, float2( 4.5f / 16.0f, 0.5f)).r);
+    float ctrlCb   = float(ctrlTex.sample(nearestClamp, float2( 5.5f / 16.0f, 0.5f)).r);
+    float sxHi     = round(float(ctrlTex.sample(nearestClamp, float2( 6.5f / 16.0f, 0.5f)).r) * 255.0f);
+    float sxLo     = round(float(ctrlTex.sample(nearestClamp, float2( 7.5f / 16.0f, 0.5f)).r) * 255.0f);
+    float syHi     = round(float(ctrlTex.sample(nearestClamp, float2( 8.5f / 16.0f, 0.5f)).r) * 255.0f);
+    float syLo     = round(float(ctrlTex.sample(nearestClamp, float2( 9.5f / 16.0f, 0.5f)).r) * 255.0f);
+    float oxHi     = round(float(ctrlTex.sample(nearestClamp, float2(10.5f / 16.0f, 0.5f)).r) * 255.0f);
+    float oxLo     = round(float(ctrlTex.sample(nearestClamp, float2(11.5f / 16.0f, 0.5f)).r) * 255.0f);
+    float oyHi     = round(float(ctrlTex.sample(nearestClamp, float2(12.5f / 16.0f, 0.5f)).r) * 255.0f);
+    float oyLo     = round(float(ctrlTex.sample(nearestClamp, float2(13.5f / 16.0f, 0.5f)).r) * 255.0f);
+    float baseAlpha = float(ctrlTex.sample(nearestClamp, float2(14.5f / 16.0f, 0.5f)).r);
+    bool isOpaque   = float(ctrlTex.sample(nearestClamp, float2(15.5f / 16.0f, 0.5f)).r) > 0.5f;
 
-    float2 uvScale = float2(ctrlSx * 4.0f, ctrlSy * 4.0f);
+    float2 uvScale = float2(
+        ((sxHi * 256.0f + sxLo) / 65536.0f) * 4.0f,
+        ((syHi * 256.0f + syLo) / 65536.0f) * 4.0f
+    );
     if (uvScale.x < 1e-4f && uvScale.y < 1e-4f) {
         uvScale = float2(1.0f, 1.0f);
     }
-    float2 uvOffset = float2(ctrlOx * 2.0f - 1.0f, ctrlOy * 2.0f - 1.0f);
+    float2 uvOffset = float2(
+        (((oxHi * 256.0f + oxLo) / 65536.0f) - 0.5f) * 4.0f,
+        (((oyHi * 256.0f + oyLo) / 65536.0f) - 0.5f) * 4.0f
+    );
 
     float2 rawUV = params.geometry().uv0();
     float2 gltfUV = float2(rawUV.x, 1.0f - rawUV.y);

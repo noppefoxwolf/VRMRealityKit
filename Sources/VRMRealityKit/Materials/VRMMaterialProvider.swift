@@ -985,8 +985,17 @@ enum VRMMaterialRuntimeUpdater {
         let len = simd_length(direction)
         let dir = len > 1e-5 ? (direction / len) : VRMLightingComponent.defaultLightDirection
         func toByte(_ v: Float) -> UInt8 {
-            UInt8(min(max(v, 0.0), 1.0) * 255.0)
+            UInt8((min(max(v, 0.0), 1.0) * 255.0).rounded())
         }
+        func toU16(_ normalized: Float) -> (UInt8, UInt8) {
+            let q = Int((min(max(normalized, 0.0), 1.0) * 65536.0).rounded())
+            let clamped = min(max(q, 0), 65535)
+            return (UInt8(clamped >> 8), UInt8(clamped & 0xFF))
+        }
+        let (sxHi, sxLo) = toU16(uvScale.x * 0.25)
+        let (syHi, syLo) = toU16(uvScale.y * 0.25)
+        let (oxHi, oxLo) = toU16(uvOffset.x * 0.25 + 0.5)
+        let (oyHi, oyLo) = toU16(uvOffset.y * 0.25 + 0.5)
         let scalars: [UInt8] = [
             toByte(dir.x * 0.5 + 0.5),
             toByte(dir.y * 0.5 + 0.5),
@@ -994,10 +1003,10 @@ enum VRMMaterialRuntimeUpdater {
             toByte(color.x * 0.5),
             toByte(color.y * 0.5),
             toByte(color.z * 0.5),
-            toByte(uvScale.x * 0.25),
-            toByte(uvScale.y * 0.25),
-            toByte(uvOffset.x * 0.5 + 0.5),
-            toByte(uvOffset.y * 0.5 + 0.5),
+            sxHi, sxLo,
+            syHi, syLo,
+            oxHi, oxLo,
+            oyHi, oyLo,
             toByte(baseAlpha),
             isOpaque ? 255 : 0,
         ]
