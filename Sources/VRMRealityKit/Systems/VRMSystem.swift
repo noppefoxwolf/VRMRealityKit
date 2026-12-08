@@ -375,13 +375,19 @@ final class VRMRuntimeState {
             if var comp = binding.entity.components[SkeletalPosesComponent.self],
                var defaultPose = comp.poses.default {
                 for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
-                    let parentNodeIdx = binding.jointParentIndices[jIdx].map { binding.jointNodeIndices[$0] }
-                    let poseTransform = pipeline.nodeGraph.relativeTransform(of: nodeIdx, relativeTo: parentNodeIdx)
-                    let transform = Transform(
-                        scale: poseTransform.scale,
-                        rotation: poseTransform.rotation.simdQuat,
-                        translation: poseTransform.translation
-                    )
+                    let transform: Transform
+                    if nodeIdx < 0 {
+                        transform = .identity
+                    } else {
+                        let rawParentNode = binding.jointParentIndices[jIdx].map { binding.jointNodeIndices[$0] }
+                        let parentNodeIdx = (rawParentNode ?? -1) >= 0 ? rawParentNode : nil
+                        let poseTransform = pipeline.nodeGraph.relativeTransform(of: nodeIdx, relativeTo: parentNodeIdx)
+                        transform = Transform(
+                            scale: poseTransform.scale,
+                            rotation: poseTransform.rotation.simdQuat,
+                            translation: poseTransform.translation
+                        )
+                    }
                     let name = binding.jointNames[jIdx]
                     if jIdx < defaultPose.jointNames.count, defaultPose.jointNames[jIdx] == name {
                         defaultPose.jointTransforms[jIdx] = transform
@@ -395,13 +401,19 @@ final class VRMRuntimeState {
                 var pairs: [(String, Transform)] = []
                 pairs.reserveCapacity(binding.jointNodeIndices.count)
                 for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
-                    let parentNodeIdx = binding.jointParentIndices[jIdx].map { binding.jointNodeIndices[$0] }
-                    let poseTransform = pipeline.nodeGraph.relativeTransform(of: nodeIdx, relativeTo: parentNodeIdx)
-                    let transform = Transform(
-                        scale: poseTransform.scale,
-                        rotation: poseTransform.rotation.simdQuat,
-                        translation: poseTransform.translation
-                    )
+                    let transform: Transform
+                    if nodeIdx < 0 {
+                        transform = .identity
+                    } else {
+                        let rawParentNode = binding.jointParentIndices[jIdx].map { binding.jointNodeIndices[$0] }
+                        let parentNodeIdx = (rawParentNode ?? -1) >= 0 ? rawParentNode : nil
+                        let poseTransform = pipeline.nodeGraph.relativeTransform(of: nodeIdx, relativeTo: parentNodeIdx)
+                        transform = Transform(
+                            scale: poseTransform.scale,
+                            rotation: poseTransform.rotation.simdQuat,
+                            translation: poseTransform.translation
+                        )
+                    }
                     pairs.append((binding.jointNames[jIdx], transform))
                 }
                 let pose = SkeletalPose(id: binding.skeletonID, joints: pairs)
