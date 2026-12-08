@@ -29,7 +29,7 @@ public struct VRMUpdatePipeline: Sendable {
 
     /// Nodes whose local transforms are driven exclusively by SpringBone or NodeConstraint,
     /// kept at rest pose when reading external transforms so physics/constraints do not accumulate.
-    private let protectedRuntimeNodes: Set<Int>
+    public let protectedRuntimeNodes: Set<Int>
 
     public init(
         document: VRMDocument,
@@ -101,10 +101,6 @@ public struct VRMUpdatePipeline: Sendable {
         deltaTime: Float,
         externalLocalTransforms: [Int: VRMTransform]? = nil
     ) -> VRMFrameResult {
-        let dt = max(deltaTime, 0)
-        elapsedTime += dt
-
-        // 1. Reset to rest pose, optionally merge external transforms, then apply Normalized Rig & raw overrides
         nodeGraph.localTransforms = nodeGraph.restTransforms
         if let externalLocalTransforms {
             for (nodeIdx, transform) in externalLocalTransforms {
@@ -114,6 +110,31 @@ public struct VRMUpdatePipeline: Sendable {
                 nodeGraph.localTransforms[nodeIdx] = transform
             }
         }
+        return finishUpdate(deltaTime: deltaTime)
+    }
+
+    /// Advances all VRM subsystems by `deltaTime` seconds using a reusable array buffer of
+    /// `(nodeIndex, transform)` pairs to avoid per-frame dictionary allocations.
+    @discardableResult
+    public mutating func update(
+        deltaTime: Float,
+        externalLocalTransforms: [(nodeIndex: Int, transform: VRMTransform)]
+    ) -> VRMFrameResult {
+        nodeGraph.localTransforms = nodeGraph.restTransforms
+        for entry in externalLocalTransforms {
+            guard entry.nodeIndex >= 0, entry.nodeIndex < nodeGraph.nodeCount,
+                  !protectedRuntimeNodes.contains(entry.nodeIndex)
+            else { continue }
+            nodeGraph.localTransforms[entry.nodeIndex] = entry.transform
+        }
+        return finishUpdate(deltaTime: deltaTime)
+    }
+
+    private mutating func finishUpdate(deltaTime: Float) -> VRMFrameResult {
+        let dt = max(deltaTime, 0)
+        elapsedTime += dt
+
+        // 1. Apply Normalized Rig & raw humanoid overrides on top of rest/external transforms
         normalizedRig.apply(to: &nodeGraph)
         for (bone, rotOffset) in humanoidBoneRotations {
             if let nodeIdx = document.humanoid.nodeIndex(for: bone), nodeIdx < nodeGraph.nodeCount {

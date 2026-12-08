@@ -525,7 +525,7 @@ final class VRMViewerViewModel {
         }
 
         if isVRIKEnabled {
-            avatar.vrmHumanoidPose = VRMHumanoidPoseComponent(readsExternalBoneTransforms: true)
+            avatar.vrmHumanoidPose = VRMHumanoidPoseComponent(readsExternalBoneTransforms: true, externalBoneReadScope: .humanoidOnly)
             var vrik = avatar.vrik ?? VRIKComponent(mapping: makeVRIKMapping(for: avatar.vrm?.document))
             vrik.configuration.locomotion.isEnabled = isVRIKLocomotionEnabled
             vrik.targets = makeVRIKTargets(
