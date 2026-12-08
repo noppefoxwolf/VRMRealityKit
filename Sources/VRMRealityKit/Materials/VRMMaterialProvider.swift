@@ -38,6 +38,21 @@ public protocol VRMMaterialProvider {
     ) throws -> VRMBuiltMaterial
 }
 
+/// Normalized green-channel lookup table (`0...1`) sampled on CPU for MToon outline masks.
+struct VRMGreenChannelMap: Sendable {
+    let width: Int
+    let height: Int
+    let values: [Float]
+}
+
+/// Pre-decoded images and CPU lookup maps produced off `@MainActor` during async VRM loading.
+struct VRMPredecodedTextureAssets: @unchecked Sendable {
+    #if canImport(CoreGraphics)
+    let cgImages: [Int: CGImage]
+    #endif
+    let greenChannels: [Int: VRMGreenChannelMap]
+}
+
 /// Caches decoded RealityKit `TextureResource`s by glTF texture index.
 @MainActor
 public final class VRMTextureCache {
@@ -45,11 +60,149 @@ public final class VRMTextureCache {
     private let reader: GLTFBufferReader
     private var cache: [String: TextureResource] = [:]
     private var solidCache: [String: TextureResource] = [:]
-    private var greenChannelCache: [Int: (width: Int, height: Int, values: [Float])] = [:]
+    #if canImport(CoreGraphics)
+    private var predecodedCGImages: [Int: CGImage] = [:]
+    #endif
+    private var greenChannelCache: [Int: VRMGreenChannelMap] = [:]
 
     public init(document: VRMDocument) {
         self.document = document
         self.reader = document.bufferReader
+    }
+
+    internal init(document: VRMDocument, predecoded: VRMPredecodedTextureAssets) {
+        self.document = document
+        self.reader = document.bufferReader
+        #if canImport(CoreGraphics)
+        self.predecodedCGImages = predecoded.cgImages
+        #endif
+        self.greenChannelCache = predecoded.greenChannels
+    }
+
+    /// Releases transient CPU `CGImage` caches once initial GPU `TextureResource` upload completes.
+    internal func purgePredecodedImages() {
+        #if canImport(CoreGraphics)
+        predecodedCGImages.removeAll()
+        #endif
+    }
+
+    #if canImport(CoreGraphics)
+    private func decodedCGImage(for imageIdx: Int) -> CGImage? {
+        if let cached = predecodedCGImages[imageIdx] {
+            return cached
+        }
+        guard let (data, _) = try? reader.readImageData(imageIndex: imageIdx),
+              let decoded = Self.decodeCGImage(from: data) else {
+            return nil
+        }
+        predecodedCGImages[imageIdx] = decoded
+        return decoded
+    }
+    #endif
+
+    /// Pre-decodes all glTF images (and MToon outline width mask green-channel maps) off `@MainActor`
+    /// with bounded concurrency so async VRM loads do not stall the main thread or spike memory.
+    nonisolated static func predecodeAssets(
+        for document: VRMDocument,
+        maxConcurrent: Int = 4
+    ) async throws -> VRMPredecodedTextureAssets {
+        let imageCount = document.gltf.images.count
+        guard imageCount > 0 else {
+            #if canImport(CoreGraphics)
+            return VRMPredecodedTextureAssets(cgImages: [:], greenChannels: [:])
+            #else
+            return VRMPredecodedTextureAssets(greenChannels: [:])
+            #endif
+        }
+
+        var outlineMaskImageIndices = Set<Int>()
+        for material in document.materials {
+            if case .mtoon(let mtoon) = material,
+               let texIdx = mtoon.outlineWidthMultiplyTextureIndex,
+               texIdx >= 0, texIdx < document.gltf.textures.count,
+               let imgIdx = document.gltf.textures[texIdx].source {
+                outlineMaskImageIndices.insert(imgIdx)
+            }
+        }
+
+        struct DecodedEntry: @unchecked Sendable {
+            let imageIndex: Int
+            #if canImport(CoreGraphics)
+            let cgImage: CGImage?
+            #endif
+            let greenChannel: VRMGreenChannelMap?
+        }
+
+        let reader = document.bufferReader
+        let maskIndices = outlineMaskImageIndices
+        let concurrencyLimit = max(1, min(maxConcurrent, imageCount))
+
+        #if canImport(CoreGraphics)
+        var cgImages: [Int: CGImage] = [:]
+        cgImages.reserveCapacity(imageCount)
+        #endif
+        var greenChannels: [Int: VRMGreenChannelMap] = [:]
+        greenChannels.reserveCapacity(maskIndices.count)
+
+        try await withThrowingTaskGroup(of: DecodedEntry.self) { group in
+            var nextIndex = 0
+
+            func enqueue(_ imgIdx: Int) {
+                group.addTask {
+                    try Task.checkCancellation()
+                    guard let (data, _) = try? reader.readImageData(imageIndex: imgIdx) else {
+                        #if canImport(CoreGraphics)
+                        return DecodedEntry(imageIndex: imgIdx, cgImage: nil, greenChannel: nil)
+                        #else
+                        return DecodedEntry(imageIndex: imgIdx, greenChannel: nil)
+                        #endif
+                    }
+                    #if canImport(CoreGraphics)
+                    let cgImage = Self.decodeCGImage(from: data, shouldCacheImmediately: true)
+                    var gMap: VRMGreenChannelMap?
+                    if maskIndices.contains(imgIdx), let cgImage,
+                       let rgba = Self.renderRGBA8(cgImage: cgImage, width: cgImage.width, height: cgImage.height) {
+                        let pixelCount = cgImage.width * cgImage.height
+                        var gVals = [Float](repeating: 1.0, count: pixelCount)
+                        for i in 0..<pixelCount {
+                            gVals[i] = Float(rgba[i * 4 + 1]) / 255.0
+                        }
+                        gMap = VRMGreenChannelMap(width: cgImage.width, height: cgImage.height, values: gVals)
+                    }
+                    return DecodedEntry(imageIndex: imgIdx, cgImage: cgImage, greenChannel: gMap)
+                    #else
+                    return DecodedEntry(imageIndex: imgIdx, greenChannel: nil)
+                    #endif
+                }
+            }
+
+            while nextIndex < concurrencyLimit {
+                enqueue(nextIndex)
+                nextIndex += 1
+            }
+
+            for try await entry in group {
+                #if canImport(CoreGraphics)
+                if let img = entry.cgImage {
+                    cgImages[entry.imageIndex] = img
+                }
+                #endif
+                if let gMap = entry.greenChannel {
+                    greenChannels[entry.imageIndex] = gMap
+                }
+                if nextIndex < imageCount {
+                    try Task.checkCancellation()
+                    enqueue(nextIndex)
+                    nextIndex += 1
+                }
+            }
+        }
+
+        #if canImport(CoreGraphics)
+        return VRMPredecodedTextureAssets(cgImages: cgImages, greenChannels: greenChannels)
+        #else
+        return VRMPredecodedTextureAssets(greenChannels: greenChannels)
+        #endif
     }
 
     public func texture(at gltfTextureIndex: Int?, semantic: TextureResource.Semantic = .color) -> TextureResource? {
@@ -64,10 +217,13 @@ public final class VRMTextureCache {
         if let existing = cache[key] {
             return existing
         }
-        guard let (data, _) = try? reader.readImageData(imageIndex: imageIdx),
-              let cgImage = Self.decodeCGImage(from: data) else {
+        #if canImport(CoreGraphics)
+        guard let cgImage = decodedCGImage(for: imageIdx) else {
             return nil
         }
+        #else
+        return nil
+        #endif
         let options = TextureResource.CreateOptions(
             semantic: semantic,
             mipmapsMode: usesMipmaps ? .allocateAndGenerateAll : .none
@@ -136,8 +292,7 @@ public final class VRMTextureCache {
         if let existing = cache[key] {
             return existing
         }
-        guard let (data, _) = try? reader.readImageData(imageIndex: imageIdx),
-              let sourceImage = Self.decodeCGImage(from: data) else {
+        guard let sourceImage = decodedCGImage(for: imageIdx) else {
             return nil
         }
         #if canImport(CoreGraphics)
@@ -266,8 +421,7 @@ public final class VRMTextureCache {
         if let existing = cache[key] {
             return existing
         }
-        guard let (data, _) = try? reader.readImageData(imageIndex: imageIdx),
-              let sourceImage = Self.decodeCGImage(from: data) else {
+        guard let sourceImage = decodedCGImage(for: imageIdx) else {
             return solidColorTexture(rgba: SIMD4<Float>(factor.x, factor.y, factor.z, 1.0))
         }
         if fr == 255 && fg == 255 && fb == 255 {
@@ -346,7 +500,7 @@ public final class VRMTextureCache {
 
     /// Samples and caches the normalized green channel (`0...1`) of a glTF texture for CPU vertex lookups
     /// (such as MToon `outlineWidthMultiplyTexture`).
-    func greenChannelMap(at gltfTextureIndex: Int?) -> (width: Int, height: Int, values: [Float])? {
+    func greenChannelMap(at gltfTextureIndex: Int?) -> VRMGreenChannelMap? {
         guard let texIdx = gltfTextureIndex,
               texIdx >= 0, texIdx < document.gltf.textures.count,
               let imageIdx = document.gltf.textures[texIdx].source else {
@@ -355,8 +509,7 @@ public final class VRMTextureCache {
         if let existing = greenChannelCache[imageIdx] {
             return existing
         }
-        guard let (data, _) = try? reader.readImageData(imageIndex: imageIdx),
-              let cgImage = Self.decodeCGImage(from: data),
+        guard let cgImage = decodedCGImage(for: imageIdx),
               let rgba = Self.renderRGBA8(cgImage: cgImage, width: cgImage.width, height: cgImage.height) else {
             return nil
         }
@@ -365,7 +518,7 @@ public final class VRMTextureCache {
         for i in 0..<pixelCount {
             gVals[i] = Float(rgba[i * 4 + 1]) / 255.0
         }
-        let entry = (width: cgImage.width, height: cgImage.height, values: gVals)
+        let entry = VRMGreenChannelMap(width: cgImage.width, height: cgImage.height, values: gVals)
         greenChannelCache[imageIdx] = entry
         return entry
     }
@@ -379,17 +532,15 @@ public final class VRMTextureCache {
     ) -> TextureResource? {
         let shiftImg: CGImage? = shadingShiftTexIndex.flatMap { texIdx in
             guard texIdx >= 0, texIdx < document.gltf.textures.count,
-                  let imgIdx = document.gltf.textures[texIdx].source,
-                  let (data, _) = try? reader.readImageData(imageIndex: imgIdx)
+                  let imgIdx = document.gltf.textures[texIdx].source
             else { return nil }
-            return Self.decodeCGImage(from: data)
+            return decodedCGImage(for: imgIdx)
         }
         let maskImg: CGImage? = uvMaskTexIndex.flatMap { texIdx in
             guard texIdx >= 0, texIdx < document.gltf.textures.count,
-                  let imgIdx = document.gltf.textures[texIdx].source,
-                  let (data, _) = try? reader.readImageData(imageIndex: imgIdx)
+                  let imgIdx = document.gltf.textures[texIdx].source
             else { return nil }
-            return Self.decodeCGImage(from: data)
+            return decodedCGImage(for: imgIdx)
         }
 
         if shiftImg == nil && maskImg == nil {
@@ -440,7 +591,7 @@ public final class VRMTextureCache {
         return try? TextureResource(image: packed, options: .init(semantic: .raw))
     }
 
-    private static func renderRGBA8(cgImage: CGImage, width: Int, height: Int) -> [UInt8]? {
+    nonisolated private static func renderRGBA8(cgImage: CGImage, width: Int, height: Int) -> [UInt8]? {
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
         let ok = bytes.withUnsafeMutableBytes { rawBuf -> Bool in
             guard let ctx = CGContext(
@@ -460,9 +611,19 @@ public final class VRMTextureCache {
         return ok ? bytes : nil
     }
 
-    private static func decodeCGImage(from data: Data) -> CGImage? {
+    nonisolated private static func decodeCGImage(
+        from data: Data,
+        shouldCacheImmediately: Bool = false
+    ) -> CGImage? {
         #if canImport(ImageIO)
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        if shouldCacheImmediately {
+            let options: [CFString: Any] = [
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceShouldCache: true,
+            ]
+            return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
+        }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
         #else
         return nil

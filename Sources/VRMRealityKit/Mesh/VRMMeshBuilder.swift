@@ -51,10 +51,38 @@ struct VRMBuiltMesh {
     let morphTargetNames: [String]
 }
 
+/// Sendable material metadata required during off-main-actor mesh preparation.
+struct VRMMaterialMeshMeta: Sendable {
+    let renderOrderOffset: Int
+    let hasOutline: Bool
+}
+
+/// CPU-prepared bucket contents ready for `@MainActor` `MeshResource.generate(from:)` upload.
+struct VRMPreparedMeshBucket: @unchecked Sendable {
+    let key: VRMRenderBucketKey
+    let surfaceContents: MeshResource.Contents
+    let materialIndices: [Int]
+    let outlineContents: MeshResource.Contents?
+    let outlineMaterialIndices: [Int]
+}
+
+/// CPU-prepared mesh geometry, skinning skeleton, and morph metadata built off `@MainActor`.
+struct VRMPreparedMesh: @unchecked Sendable {
+    let bodyBuckets: [VRMPreparedMeshBucket]
+    let headBuckets: [VRMPreparedMeshBucket]
+    let skeleton: MeshResource.Skeleton?
+    let skeletonID: String?
+    let jointNodeIndices: [Int]
+    let jointParentIndices: [Int?]
+    let jointNames: [String]
+    let morphTargetNames: [String]
+}
+
 /// Converts glTF 2.0 meshes, skins, and morph targets inside a `VRMDocument` into
 /// RealityKit `MeshResource`s with GPU skinning and BlendShape support.
-@MainActor
 enum VRMMeshBuilder {
+    /// Synchronously builds and uploads a glTF mesh on `@MainActor`.
+    @MainActor
     static func buildMesh(
         meshIndex: Int,
         skinIndex: Int?,
@@ -65,16 +93,106 @@ enum VRMMeshBuilder {
         firstPersonHeadNodes: Set<Int>? = nil,
         invertWinding: Bool = false
     ) throws -> VRMBuiltMesh {
+        let materialMeta = builtMaterials.map {
+            VRMMaterialMeshMeta(renderOrderOffset: $0.renderOrderOffset, hasOutline: $0.outline != nil)
+        }
+        var greenChannels: [Int: VRMGreenChannelMap] = [:]
+        if let textures {
+            for material in document.materials {
+                if case .mtoon(let mtoon) = material,
+                   let maskTexIdx = mtoon.outlineWidthMultiplyTextureIndex,
+                   maskTexIdx >= 0, maskTexIdx < document.gltf.textures.count,
+                   let imgIdx = document.gltf.textures[maskTexIdx].source,
+                   greenChannels[imgIdx] == nil,
+                   let gMap = textures.greenChannelMap(at: maskTexIdx) {
+                    greenChannels[imgIdx] = gMap
+                }
+            }
+        }
+        let prepared = try prepareMesh(
+            meshIndex: meshIndex,
+            skinIndex: skinIndex,
+            document: document,
+            nodeGraph: nodeGraph,
+            materialMeta: materialMeta,
+            greenChannels: greenChannels,
+            firstPersonHeadNodes: firstPersonHeadNodes,
+            invertWinding: invertWinding
+        )
+        return try finalizeMesh(prepared, builtMaterials: builtMaterials)
+    }
+
+    /// Uploads CPU-prepared `MeshResource.Contents` into RealityKit `MeshResource`s on `@MainActor`.
+    @MainActor
+    static func finalizeMesh(
+        _ prepared: VRMPreparedMesh,
+        builtMaterials: [VRMBuiltMaterial]
+    ) throws -> VRMBuiltMesh {
+        func finalizeBuckets(_ buckets: [VRMPreparedMeshBucket]) throws -> [VRMBuiltMeshBucket] {
+            var out: [VRMBuiltMeshBucket] = []
+            out.reserveCapacity(buckets.count)
+            for bucket in buckets {
+                let meshRes = try MeshResource.generate(from: bucket.surfaceContents)
+                let surfaceMaterials: [any Material] = bucket.materialIndices.map { matIdx in
+                    (matIdx >= 0 && matIdx < builtMaterials.count) ? builtMaterials[matIdx].surface : SimpleMaterial()
+                }
+                let outlineRes: MeshResource?
+                let outlineMaterials: [any Material]
+                if let outlineContents = bucket.outlineContents {
+                    outlineRes = try MeshResource.generate(from: outlineContents)
+                    outlineMaterials = bucket.outlineMaterialIndices.map { matIdx in
+                        (matIdx >= 0 && matIdx < builtMaterials.count)
+                            ? (builtMaterials[matIdx].outline ?? SimpleMaterial())
+                            : SimpleMaterial()
+                    }
+                } else {
+                    outlineRes = nil
+                    outlineMaterials = []
+                }
+                out.append(VRMBuiltMeshBucket(
+                    key: bucket.key,
+                    meshResource: meshRes,
+                    materials: surfaceMaterials,
+                    materialIndices: bucket.materialIndices,
+                    outlineMeshResource: outlineRes,
+                    outlineMaterials: outlineMaterials,
+                    outlineMaterialIndices: bucket.outlineMaterialIndices
+                ))
+            }
+            return out
+        }
+
+        return VRMBuiltMesh(
+            bodyBuckets: try finalizeBuckets(prepared.bodyBuckets),
+            headBuckets: try finalizeBuckets(prepared.headBuckets),
+            skeleton: prepared.skeleton,
+            skeletonID: prepared.skeletonID,
+            jointNodeIndices: prepared.jointNodeIndices,
+            jointParentIndices: prepared.jointParentIndices,
+            jointNames: prepared.jointNames,
+            morphTargetNames: prepared.morphTargetNames
+        )
+    }
+
+    /// Performs all CPU vertex/normal/tangent/skinning/morph/outline/skeleton preparation off `@MainActor`.
+    static func prepareMesh(
+        meshIndex: Int,
+        skinIndex: Int?,
+        document: VRMDocument,
+        nodeGraph: VRMNodeGraph? = nil,
+        materialMeta: [VRMMaterialMeshMeta],
+        greenChannels: [Int: VRMGreenChannelMap] = [:],
+        firstPersonHeadNodes: Set<Int>? = nil,
+        invertWinding: Bool = false
+    ) throws -> VRMPreparedMesh {
         let gltfMesh = document.gltf.meshes[meshIndex]
         let reader = document.bufferReader
         let convertVRM0 = document.requiresVRM0CoordinateConversion
 
         struct BucketAccumulator {
             var parts: [MeshResource.Part] = []
-            var materials: [any Material] = []
             var materialIndices: [Int] = []
             var outlineParts: [MeshResource.Part] = []
-            var outlineMaterials: [any Material] = []
             var outlineMaterialIndices: [Int] = []
         }
         var bodyAccum: [VRMRenderBucketKey: BucketAccumulator] = [:]
@@ -340,19 +458,20 @@ enum VRMMeshBuilder {
                 }
             }
 
-            let resolvedMatIdx: Int = (prim.material != nil && prim.material! >= 0 && prim.material! < builtMaterials.count) ? prim.material! : -1
-            let resolvedSurface: any Material = resolvedMatIdx >= 0 ? builtMaterials[resolvedMatIdx].surface : SimpleMaterial()
-            let resolvedOrder: Int = resolvedMatIdx >= 0 ? builtMaterials[resolvedMatIdx].renderOrderOffset : 0
-            let resolvedOutline: (any Material)? = resolvedMatIdx >= 0 ? builtMaterials[resolvedMatIdx].outline : nil
+            let resolvedMatIdx: Int = (prim.material != nil && prim.material! >= 0 && prim.material! < materialMeta.count) ? prim.material! : -1
+            let resolvedOrder: Int = resolvedMatIdx >= 0 ? materialMeta[resolvedMatIdx].renderOrderOffset : 0
+            let hasOutline: Bool = resolvedMatIdx >= 0 ? materialMeta[resolvedMatIdx].hasOutline : false
             let outlineMaskValues: [Float]? = {
-                guard resolvedOutline != nil,
+                guard hasOutline,
                       resolvedMatIdx >= 0,
                       resolvedMatIdx < document.materials.count,
                       case .mtoon(let mtoon) = document.materials[resolvedMatIdx],
                       let maskTexIdx = mtoon.outlineWidthMultiplyTextureIndex,
+                      maskTexIdx >= 0, maskTexIdx < document.gltf.textures.count,
+                      let maskImgIdx = document.gltf.textures[maskTexIdx].source,
                       let uvs,
                       uvs.count == positions.count,
-                      let gMap = textures?.greenChannelMap(at: maskTexIdx),
+                      let gMap = greenChannels[maskImgIdx],
                       gMap.width > 0, gMap.height > 0
                 else {
                     return nil
@@ -446,19 +565,17 @@ enum VRMMeshBuilder {
                 var acc = dict[bucketKey] ?? BucketAccumulator()
                 var p = sourcePart
                 p.id = partID
-                p.materialIndex = acc.materials.count
+                p.materialIndex = acc.materialIndices.count
                 acc.parts.append(p)
-                acc.materials.append(resolvedSurface)
                 acc.materialIndices.append(resolvedMatIdx)
-                if let outlineMat = resolvedOutline,
+                if hasOutline,
                    let op = makeMaskedOutlinePart(
                        from: p,
                        sourceIndices: partIndices,
                        id: outlineID,
-                       materialIndex: acc.outlineMaterials.count
+                       materialIndex: acc.outlineMaterialIndices.count
                    ) {
                     acc.outlineParts.append(op)
-                    acc.outlineMaterials.append(outlineMat)
                     acc.outlineMaterialIndices.append(resolvedMatIdx)
                 }
                 dict[bucketKey] = acc
@@ -498,7 +615,7 @@ enum VRMMeshBuilder {
             }
         }
 
-        func generateMeshResource(idSuffix: String, parts list: [MeshResource.Part]) throws -> MeshResource? {
+        func makeMeshContents(idSuffix: String, parts list: [MeshResource.Part]) -> MeshResource.Contents? {
             guard !list.isEmpty else { return nil }
             var c = MeshResource.Contents()
             if let skeleton {
@@ -507,36 +624,34 @@ enum VRMMeshBuilder {
             let modelID = "mesh_\(meshIndex)\(idSuffix)"
             c.models = MeshModelCollection([MeshResource.Model(id: modelID, parts: list)])
             c.instances = MeshInstanceCollection([MeshResource.Instance(id: "inst_\(meshIndex)\(idSuffix)", model: modelID)])
-            return try MeshResource.generate(from: c)
+            return c
         }
 
-        func finalizeBuckets(
+        func prepareBuckets(
             _ dict: [VRMRenderBucketKey: BucketAccumulator],
             prefix: String
-        ) throws -> [VRMBuiltMeshBucket] {
-            var out: [VRMBuiltMeshBucket] = []
+        ) -> [VRMPreparedMeshBucket] {
+            var out: [VRMPreparedMeshBucket] = []
             for (idx, key) in dict.keys.sorted().enumerated() {
                 guard let acc = dict[key],
-                      let meshRes = try generateMeshResource(idSuffix: "\(prefix)_b\(idx)", parts: acc.parts)
+                      let surfaceContents = makeMeshContents(idSuffix: "\(prefix)_b\(idx)", parts: acc.parts)
                 else { continue }
-                let outlineRes = try generateMeshResource(idSuffix: "\(prefix)_b\(idx)_outline", parts: acc.outlineParts)
-                out.append(VRMBuiltMeshBucket(
+                let outlineContents = makeMeshContents(idSuffix: "\(prefix)_b\(idx)_outline", parts: acc.outlineParts)
+                out.append(VRMPreparedMeshBucket(
                     key: key,
-                    meshResource: meshRes,
-                    materials: acc.materials,
+                    surfaceContents: surfaceContents,
                     materialIndices: acc.materialIndices,
-                    outlineMeshResource: outlineRes,
-                    outlineMaterials: acc.outlineMaterials,
+                    outlineContents: outlineContents,
                     outlineMaterialIndices: acc.outlineMaterialIndices
                 ))
             }
             return out
         }
 
-        let bodyBuckets = try finalizeBuckets(bodyAccum, prefix: "")
-        let headBuckets = try finalizeBuckets(headAccum, prefix: "_head")
+        let bodyBuckets = prepareBuckets(bodyAccum, prefix: "")
+        let headBuckets = prepareBuckets(headAccum, prefix: "_head")
 
-        return VRMBuiltMesh(
+        return VRMPreparedMesh(
             bodyBuckets: bodyBuckets,
             headBuckets: headBuckets,
             skeleton: skeleton,
