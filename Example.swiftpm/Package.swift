@@ -39,6 +39,8 @@ let package = Package(
                 .product(name: "VRMCore", package: "VRMRealityKit"),
                 .product(name: "VRMCore_SwiftUI", package: "VRMRealityKit"),
                 .product(name: "VRMRealityKit", package: "VRMRealityKit"),
+                .product(name: "VRIKCore", package: "VRMRealityKit"),
+                .product(name: "VRIK", package: "VRMRealityKit"),
             ],
             path: ".",
             resources: [
