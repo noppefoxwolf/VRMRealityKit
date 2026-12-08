@@ -95,7 +95,7 @@ struct VRMMetadataAndValidatorTests {
         ]
 
         let jsonData = try JSONSerialization.data(withJSONObject: json)
-        return GLBWriter.write(jsonChunk: jsonData, binaryChunk: bin)
+        return GLBWriter.write(json: jsonData, binary: bin)
     }
 
     @Test("loadMetadata(data:) and loadMetadata(contentsOf:) extract meta and thumbnail bytes")
