@@ -3,6 +3,8 @@ import Observation
 import RealityKit
 import simd
 import SwiftUI
+import VRIK
+import VRIKCore
 import VRMCore
 import VRMRealityKit
 
@@ -67,6 +69,10 @@ final class VRMViewerViewModel {
         return entity
     }()
 
+    private let ikHeadGizmo: ModelEntity = VRMViewerViewModel.makeIKGizmo(name: "VRIKHeadGizmo", color: .systemGreen)
+    private let ikLeftHandGizmo: ModelEntity = VRMViewerViewModel.makeIKGizmo(name: "VRIKLeftHandGizmo", color: .systemBlue)
+    private let ikRightHandGizmo: ModelEntity = VRMViewerViewModel.makeIKGizmo(name: "VRIKRightHandGizmo", color: .systemRed)
+
     // MARK: - Loaded Avatar State
 
     private(set) var avatar: Entity?
@@ -90,7 +96,10 @@ final class VRMViewerViewModel {
 
     var isAutoIdleEnabled = false {
         didSet {
-            if !isAutoIdleEnabled {
+            if isAutoIdleEnabled && isVRIKEnabled {
+                isVRIKEnabled = false
+            }
+            if !isAutoIdleEnabled && !isVRIKEnabled {
                 applyDemoPose()
             }
         }
@@ -115,6 +124,39 @@ final class VRMViewerViewModel {
                 applyLighting()
             }
         }
+    }
+
+    // MARK: - VRIK Demo
+
+    var isVRIKEnabled = false {
+        didSet {
+            if isVRIKEnabled {
+                isAutoIdleEnabled = false
+            }
+            applyVRIKState()
+        }
+    }
+    var isVRIKAutoDemoEnabled = true {
+        didSet {
+            if !isVRIKAutoDemoEnabled {
+                syncVRIKTargets()
+            }
+        }
+    }
+    var isVRIKLocomotionEnabled = true {
+        didSet { syncVRIKTargets() }
+    }
+    var showsVRIKTargetGizmos = true {
+        didSet { updateVRIKGizmoVisibility() }
+    }
+    var ikHeadPosition = SIMD3<Float>(0.0, 1.48, 0.0) {
+        didSet { syncVRIKTargets() }
+    }
+    var ikLeftHandPosition = SIMD3<Float>(-0.28, 1.15, 0.28) {
+        didSet { syncVRIKTargets() }
+    }
+    var ikRightHandPosition = SIMD3<Float>(0.28, 1.25, 0.28) {
+        didSet { syncVRIKTargets() }
     }
 
     // MARK: - Lighting
@@ -183,7 +225,13 @@ final class VRMViewerViewModel {
     // MARK: - Pose & Rendering Options
 
     var demoPose: DemoPose = .relaxed {
-        didSet { applyDemoPose() }
+        didSet {
+            if isVRIKEnabled {
+                isVRIKEnabled = false
+            } else {
+                applyDemoPose()
+            }
+        }
     }
     var viewMode: VRMComponent.ViewMode = .thirdPerson {
         didSet { avatar?.vrm?.viewMode = viewMode }
@@ -194,10 +242,18 @@ final class VRMViewerViewModel {
     // MARK: - Init
 
     init() {
+        // Register VRIK to run strictly before VRMSystem so VRM NodeConstraints,
+        // SpringBone physics, and skinned poses follow the IK-solved skeleton in the same frame.
+        VRIKBeforeSystem<VRMSystem>.registerAll()
+
         sceneRoot = Entity()
         avatarAnchor = Entity()
         avatarAnchor.name = "AvatarAnchor"
         sceneRoot.addChild(avatarAnchor)
+
+        sceneRoot.addChild(ikHeadGizmo)
+        sceneRoot.addChild(ikLeftHandGizmo)
+        sceneRoot.addChild(ikRightHandGizmo)
 
         cameraEntity = PerspectiveCamera()
         cameraEntity.camera.fieldOfViewInDegrees = 40
@@ -223,6 +279,16 @@ final class VRMViewerViewModel {
         let stageEntity = ModelEntity(mesh: stageMesh, materials: [stageMaterial])
         stageEntity.position = SIMD3<Float>(0, -0.006, 0)
         sceneRoot.addChild(stageEntity)
+    }
+
+    private static func makeIKGizmo(name: String, color: UIColor) -> ModelEntity {
+        let mesh = MeshResource.generateSphere(radius: 0.032)
+        var mat = UnlitMaterial(color: color)
+        mat.blending = .transparent(opacity: .init(floatLiteral: 0.85))
+        let entity = ModelEntity(mesh: mesh, materials: [mat])
+        entity.name = name
+        entity.isEnabled = false
+        return entity
     }
 
     // MARK: - Loading
@@ -308,7 +374,7 @@ final class VRMViewerViewModel {
         }
     }
 
-    // MARK: - Live Tick (Auto-Blink, Idle Sway, Wind Gust)
+    // MARK: - Live Tick (Auto-Blink, Idle Sway, VRIK Demo, Wind Gust)
 
     func tickLiveDemos(elapsed: Float) {
         guard avatar != nil else { return }
@@ -327,7 +393,28 @@ final class VRMViewerViewModel {
             avatar?.vrmExpressions?[.blink] = max(manualBlink, blinkWeight)
         }
 
-        if isAutoIdleEnabled {
+        if isVRIKEnabled && isVRIKAutoDemoEnabled {
+            // Subtle body sway (drives procedural foot steps) + waving right hand + relaxed left hand
+            let swayX = sin(elapsed * 0.8) * 0.14
+            let headBobY = 1.46 + sin(elapsed * 1.6) * 0.04
+            let headPos = SIMD3<Float>(swayX, headBobY, sin(elapsed * 0.5) * 0.08)
+            let headRot = VRIKQuaternion(
+                eulerYXZ: sin(elapsed * 0.9) * 0.28,
+                pitch: sin(elapsed * 1.3) * 0.10,
+                roll: sin(elapsed * 0.7) * 0.06
+            )
+            let rightPos = SIMD3<Float>(
+                swayX + 0.30 + sin(elapsed * 3.2) * 0.11,
+                1.32 + cos(elapsed * 3.2) * 0.09,
+                0.28 + sin(elapsed * 1.1) * 0.05
+            )
+            let leftPos = SIMD3<Float>(
+                swayX - 0.26,
+                1.08 + sin(elapsed * 1.8) * 0.06,
+                0.22
+            )
+            applyVRIKTargets(headPos: headPos, headRot: headRot, leftPos: leftPos, rightPos: rightPos)
+        } else if isAutoIdleEnabled {
             var pose = basePoseComponent(for: demoPose)
             let sway = sin(elapsed * 1.4)
             let breath = sin(elapsed * 2.2)
@@ -363,6 +450,126 @@ final class VRMViewerViewModel {
             let wrappedDeg = rawDeg > 180.0 ? rawDeg - 360.0 : (rawDeg < -180.0 ? rawDeg + 360.0 : rawDeg)
             updateKeyLightTransform(azimuthDegrees: wrappedDeg, elevationDegrees: lightElevation)
         }
+    }
+
+    // MARK: - VRIK Controls
+
+    func resetVRIKTargets() {
+        ikHeadPosition = SIMD3<Float>(0.0, 1.48, 0.0)
+        ikLeftHandPosition = SIMD3<Float>(-0.28, 1.15, 0.28)
+        ikRightHandPosition = SIMD3<Float>(0.28, 1.25, 0.28)
+        avatar?.vrik?.reset()
+        syncVRIKTargets()
+    }
+
+    private func applyVRIKState() {
+        guard let avatar else {
+            updateVRIKGizmoVisibility()
+            return
+        }
+
+        if isVRIKEnabled {
+            // Opt in to reading bone Entity.transform edits driven by VRIKBeforeSystem<VRMSystem>.
+            avatar.vrmHumanoidPose = VRMHumanoidPoseComponent(readsExternalBoneTransforms: true)
+            let mapping = makeVRIKMapping(for: avatar.vrm?.document)
+            var config = VRIKConfiguration()
+            config.locomotion.isEnabled = isVRIKLocomotionEnabled
+            avatar.vrik = VRIKComponent(
+                mapping: mapping,
+                targets: makeVRIKTargets(
+                    headPos: ikHeadPosition,
+                    headRot: .identity,
+                    leftPos: ikLeftHandPosition,
+                    rightPos: ikRightHandPosition
+                ),
+                configuration: config,
+                floorY: 0,
+                isEnabled: true
+            )
+            updateVRIKGizmoPositions(head: ikHeadPosition, left: ikLeftHandPosition, right: ikRightHandPosition)
+        } else {
+            avatar.vrik?.isEnabled = false
+            applyDemoPose()
+        }
+        updateVRIKGizmoVisibility()
+    }
+
+    private func syncVRIKTargets() {
+        guard isVRIKEnabled else { return }
+        applyVRIKTargets(
+            headPos: ikHeadPosition,
+            headRot: .identity,
+            leftPos: ikLeftHandPosition,
+            rightPos: ikRightHandPosition
+        )
+    }
+
+    private func applyVRIKTargets(
+        headPos: SIMD3<Float>,
+        headRot: VRIKQuaternion,
+        leftPos: SIMD3<Float>,
+        rightPos: SIMD3<Float>
+    ) {
+        guard let avatar, var vrik = avatar.vrik else { return }
+        vrik.configuration.locomotion.isEnabled = isVRIKLocomotionEnabled
+        vrik.targets = makeVRIKTargets(
+            headPos: headPos,
+            headRot: headRot,
+            leftPos: leftPos,
+            rightPos: rightPos
+        )
+        avatar.vrik = vrik
+        updateVRIKGizmoPositions(head: headPos, left: leftPos, right: rightPos)
+    }
+
+    private func makeVRIKTargets(
+        headPos: SIMD3<Float>,
+        headRot: VRIKQuaternion,
+        leftPos: SIMD3<Float>,
+        rightPos: SIMD3<Float>
+    ) -> VRIKTargets {
+        VRIKTargets(
+            head: VRIKTarget(position: headPos, rotation: headRot),
+            leftHand: VRIKTarget(position: leftPos),
+            rightHand: VRIKTarget(position: rightPos)
+        )
+    }
+
+    private func updateVRIKGizmoPositions(head: SIMD3<Float>, left: SIMD3<Float>, right: SIMD3<Float>) {
+        ikHeadGizmo.position = head
+        ikLeftHandGizmo.position = left
+        ikRightHandGizmo.position = right
+    }
+
+    private func updateVRIKGizmoVisibility() {
+        let visible = isVRIKEnabled && showsVRIKTargetGizmos
+        ikHeadGizmo.isEnabled = visible
+        ikLeftHandGizmo.isEnabled = visible
+        ikRightHandGizmo.isEnabled = visible
+    }
+
+    /// Maps `VRMDocument.humanoid` bone names into `VRIKRigMapping.custom` in the app layer,
+    /// keeping the `VRIK` target completely decoupled from `VRMCore` and `VRMRealityKit`.
+    private func makeVRIKMapping(for document: VRMDocument?) -> VRIKRigMapping {
+        guard let document else { return .autoDetect }
+        let pairs: [(VRIKJoint, VRMHumanoidBone)] = [
+            (.hips, .hips), (.spine, .spine), (.chest, .chest), (.upperChest, .upperChest),
+            (.neck, .neck), (.head, .head),
+            (.leftShoulder, .leftShoulder), (.leftUpperArm, .leftUpperArm),
+            (.leftLowerArm, .leftLowerArm), (.leftHand, .leftHand),
+            (.rightShoulder, .rightShoulder), (.rightUpperArm, .rightUpperArm),
+            (.rightLowerArm, .rightLowerArm), (.rightHand, .rightHand),
+            (.leftUpperLeg, .leftUpperLeg), (.leftLowerLeg, .leftLowerLeg), (.leftFoot, .leftFoot),
+            (.rightUpperLeg, .rightUpperLeg), (.rightLowerLeg, .rightLowerLeg), (.rightFoot, .rightFoot),
+        ]
+        var custom: [VRIKJoint: String] = [:]
+        for (ikJoint, vrmBone) in pairs {
+            if let nodeIdx = document.humanoid.humanBones[vrmBone],
+               nodeIdx >= 0, nodeIdx < document.gltf.nodes.count {
+                custom[ikJoint] = document.gltf.nodes[nodeIdx].name ?? "node_\(nodeIdx)"
+            }
+        }
+        return custom.isEmpty ? .autoDetect : .custom(custom)
     }
 
     // MARK: - ECS Component Controls
@@ -455,7 +662,11 @@ final class VRMViewerViewModel {
         applyLookAt()
         applySpringBone()
         applyDebugVisualization()
-        applyDemoPose()
+        if isVRIKEnabled {
+            applyVRIKState()
+        } else {
+            applyDemoPose()
+        }
         avatar?.vrm?.viewMode = viewMode
     }
 

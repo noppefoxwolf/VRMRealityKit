@@ -25,6 +25,14 @@ let package = Package(
             name: "VRMRealityKit",
             targets: ["VRMRealityKit"]
         ),
+        .library(
+            name: "VRIKCore",
+            targets: ["VRIKCore"]
+        ),
+        .library(
+            name: "VRIK",
+            targets: ["VRIK"]
+        ),
     ],
     targets: [
         .target(
@@ -57,6 +65,20 @@ let package = Package(
                 .enableUpcomingFeature("ExistentialAny"),
             ]
         ),
+        .target(
+            name: "VRIKCore",
+            dependencies: [],
+            swiftSettings: [
+                .enableUpcomingFeature("ExistentialAny"),
+            ]
+        ),
+        .target(
+            name: "VRIK",
+            dependencies: ["VRIKCore"],
+            swiftSettings: [
+                .enableUpcomingFeature("ExistentialAny"),
+            ]
+        ),
         .testTarget(
             name: "VRMGLTFTests",
             dependencies: ["VRMGLTF"]
@@ -68,6 +90,10 @@ let package = Package(
         .testTarget(
             name: "VRMCore_SwiftUITests",
             dependencies: ["VRMCore_SwiftUI", "VRMCore", "VRMGLTF"]
+        ),
+        .testTarget(
+            name: "VRIKCoreTests",
+            dependencies: ["VRIKCore"]
         ),
     ]
 )

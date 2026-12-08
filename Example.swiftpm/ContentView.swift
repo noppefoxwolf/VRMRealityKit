@@ -112,6 +112,9 @@ struct ContentView: View {
                             Divider()
                                 .frame(height: 18)
 
+                            Toggle("VRIK", isOn: $viewModel.isVRIKEnabled)
+                                .toggleStyle(.button)
+                                .controlSize(.mini)
                             Toggle("Idle", isOn: $viewModel.isAutoIdleEnabled)
                                 .toggleStyle(.button)
                                 .controlSize(.mini)
@@ -300,6 +303,50 @@ private struct ControlsSheetView: View {
                 }
 
                 Section {
+                    Toggle("Enable VRIK", isOn: $viewModel.isVRIKEnabled)
+                    if viewModel.isVRIKEnabled {
+                        Toggle("Auto Demo Motion", isOn: $viewModel.isVRIKAutoDemoEnabled)
+                        Toggle("Procedural Locomotion", isOn: $viewModel.isVRIKLocomotionEnabled)
+                        Toggle("Show Target Gizmos", isOn: $viewModel.showsVRIKTargetGizmos)
+
+                        if !viewModel.isVRIKAutoDemoEnabled {
+                            ikPositionSliders(
+                                label: "Head (Green)",
+                                vector: $viewModel.ikHeadPosition,
+                                xRange: -0.5...0.5,
+                                yRange: 0.8...1.8,
+                                zRange: -0.4...0.4
+                            )
+                            ikPositionSliders(
+                                label: "Left Hand (Blue)",
+                                vector: $viewModel.ikLeftHandPosition,
+                                xRange: -0.7...0.3,
+                                yRange: 0.6...1.8,
+                                zRange: -0.3...0.6
+                            )
+                            ikPositionSliders(
+                                label: "Right Hand (Red)",
+                                vector: $viewModel.ikRightHandPosition,
+                                xRange: -0.3...0.7,
+                                yRange: 0.6...1.8,
+                                zRange: -0.3...0.6
+                            )
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("VR Inverse Kinematics")
+                        Spacer()
+                        if viewModel.isVRIKEnabled {
+                            Button("Reset") {
+                                viewModel.resetVRIKTargets()
+                            }
+                            .font(.caption)
+                        }
+                    }
+                }
+
+                Section {
                     ForEach(VRMViewerViewModel.editableExpressions, id: \.self) { preset in
                         let binding = Binding<Float>(
                             get: { viewModel.expressionWeights[preset] ?? 0 },
@@ -485,6 +532,47 @@ private struct ControlsSheetView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func ikPositionSliders(
+        label: String,
+        vector: Binding<SIMD3<Float>>,
+        xRange: ClosedRange<Float>,
+        yRange: ClosedRange<Float>,
+        zRange: ClosedRange<Float>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption.bold())
+            HStack {
+                Text("X \(vector.wrappedValue.x, specifier: "%.2f")")
+                    .font(.caption2.monospacedDigit())
+                    .frame(width: 48, alignment: .leading)
+                Slider(
+                    value: Binding(get: { vector.wrappedValue.x }, set: { vector.wrappedValue.x = $0 }),
+                    in: xRange
+                )
+            }
+            HStack {
+                Text("Y \(vector.wrappedValue.y, specifier: "%.2f")")
+                    .font(.caption2.monospacedDigit())
+                    .frame(width: 48, alignment: .leading)
+                Slider(
+                    value: Binding(get: { vector.wrappedValue.y }, set: { vector.wrappedValue.y = $0 }),
+                    in: yRange
+                )
+            }
+            HStack {
+                Text("Z \(vector.wrappedValue.z, specifier: "%.2f")")
+                    .font(.caption2.monospacedDigit())
+                    .frame(width: 48, alignment: .leading)
+                Slider(
+                    value: Binding(get: { vector.wrappedValue.z }, set: { vector.wrappedValue.z = $0 }),
+                    in: zRange
+                )
             }
         }
     }
