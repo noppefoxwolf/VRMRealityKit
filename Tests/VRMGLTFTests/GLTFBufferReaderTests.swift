@@ -157,4 +157,53 @@ struct GLTFBufferReaderTests {
         #expect(img1.data == pngBytes)
         #expect(img1.mimeType == "image/png")
     }
+
+    @Test func treatsZeroByteStrideAsTightlyPackedAndReadsUInt32IndicesAndUInt16Joints() throws {
+        var bin = Data()
+        func appendFloat(_ f: Float) {
+            var bits = f.bitPattern.littleEndian
+            withUnsafeBytes(of: &bits) { bin.append(contentsOf: $0) }
+        }
+        func appendUInt16(_ v: UInt16) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { bin.append(contentsOf: $0) }
+        }
+        func appendUInt32(_ v: UInt32) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { bin.append(contentsOf: $0) }
+        }
+
+        // [0..24): 2x VEC3 float (24 bytes) with byteStride: 0
+        appendFloat(1); appendFloat(2); appendFloat(3)
+        appendFloat(4); appendFloat(5); appendFloat(6)
+        // [24..36): 3x SCALAR UNSIGNED_INT (5125)
+        appendUInt32(0); appendUInt32(1); appendUInt32(0)
+        // [36..44): 1x VEC4 UNSIGNED_SHORT (5123)
+        appendUInt16(0); appendUInt16(1); appendUInt16(0); appendUInt16(0)
+
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": \(bin.count) }],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 24, "byteStride": 0 },
+            { "buffer": 0, "byteOffset": 24, "byteLength": 12 },
+            { "buffer": 0, "byteOffset": 36, "byteLength": 8 }
+          ],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 2, "type": "VEC3" },
+            { "bufferView": 1, "componentType": 5125, "count": 3, "type": "SCALAR" },
+            { "bufferView": 2, "componentType": 5123, "count": 1, "type": "VEC4" }
+          ]
+        }
+        """
+
+        let doc = try GLTFDocument.decode(from: Data(json.utf8))
+        let reader = GLTFBufferReader(document: doc, binaryChunk: bin)
+
+        let vecs = try reader.readVec3(accessorIndex: 0)
+        #expect(vecs == [SIMD3<Float>(1, 2, 3), SIMD3<Float>(4, 5, 6)])
+        #expect(try reader.readIndices(accessorIndex: 1) == [0, 1, 0])
+        #expect(try reader.readJointIndices(accessorIndex: 2) == [SIMD4<UInt16>(0, 1, 0, 0)])
+    }
 }

@@ -210,7 +210,7 @@ public extension Entity {
         builtMeshesByNode.reserveCapacity(preparedMeshes.count)
         for (nodeIdx, prepared) in preparedMeshes.sorted(by: { $0.key < $1.key }) {
             try Task.checkCancellation()
-            builtMeshesByNode[nodeIdx] = try VRMMeshBuilder.finalizeMesh(prepared, builtMaterials: builtMaterials)
+            builtMeshesByNode[nodeIdx] = try VRMMeshBuilder.finalizeMesh(prepared, builtMaterials: builtMaterials, documentMaterials: document.materials, textures: textureCache)
             await Task.yield()
         }
 

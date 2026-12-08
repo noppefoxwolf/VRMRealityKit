@@ -105,7 +105,7 @@ public struct VRM0FirstPerson: Sendable, Equatable, Codable {
 
 public struct VRM0MeshAnnotation: Sendable, Equatable, Codable {
     public let mesh: Int
-    public let firstPersonFlag: String
+    public let firstPersonFlag: String?
 }
 
 public struct VRM0DegreeMap: Sendable, Equatable, Codable {

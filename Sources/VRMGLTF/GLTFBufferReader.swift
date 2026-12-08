@@ -230,7 +230,7 @@ public struct GLTFBufferReader: Sendable {
         if let bvIndex = accessor.bufferView {
             let bv = try getBufferView(bvIndex)
             let bin = try resolveBufferData(bufferIndex: bv.buffer)
-            let stride = bv.byteStride ?? (compCount * compSize)
+            let stride = (bv.byteStride ?? 0) > 0 ? bv.byteStride! : (compCount * compSize)
             let startOffset = bv.byteOffset + accessor.byteOffset
 
             for i in 0..<accessor.count {
@@ -287,7 +287,7 @@ public struct GLTFBufferReader: Sendable {
         if let bvIndex = accessor.bufferView {
             let bv = try getBufferView(bvIndex)
             let bin = try resolveBufferData(bufferIndex: bv.buffer)
-            let stride = bv.byteStride ?? (compCount * compSize)
+            let stride = (bv.byteStride ?? 0) > 0 ? bv.byteStride! : (compCount * compSize)
             let startOffset = bv.byteOffset + accessor.byteOffset
 
             for i in 0..<accessor.count {
