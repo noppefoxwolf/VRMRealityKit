@@ -114,10 +114,105 @@ public extension Entity {
         let document = try await Task.detached(priority: .userInitiated) {
             try VRMLoaderCore.load(data: data)
         }.value
-        return try loadVRM(document: document, configuration: configuration)
+        return try await loadVRM(document: document, configuration: configuration)
     }
 
-    /// Builds a RealityKit `Entity` hierarchy and VRM ECS components from an already-parsed `VRMDocument`.
+    /// Asynchronously builds a RealityKit `Entity` hierarchy and VRM ECS components from an
+    /// already-parsed `VRMDocument`, offloading image decoding and CPU mesh preparation off `@MainActor`
+    /// so UI loading indicators remain responsive.
+    @MainActor
+    static func loadVRM(
+        document: VRMDocument,
+        configuration: VRMConfiguration = .default
+    ) async throws -> Entity {
+        if configuration.registersSystemAutomatically {
+            VRMSystem.registerAll()
+        }
+
+        let springBoneConfig = configuration.springBone
+        let (pipeline, headDescendantNodes, activeSceneNodes, predecodedTextures) = try await Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let pipeline = try VRMUpdatePipeline(
+                document: document,
+                springBoneConfiguration: springBoneConfig
+            )
+            let headNodes = Self.computeHeadDescendantNodes(document: document, nodeGraph: pipeline.nodeGraph)
+            let activeNodes = Self.computeActiveSceneNodes(document: document)
+            let predecoded = try await VRMTextureCache.predecodeAssets(for: document)
+            return (pipeline, headNodes, activeNodes, predecoded)
+        }.value
+
+        let textureCache = VRMTextureCache(document: document, predecoded: predecodedTextures)
+        let provider: any VRMMaterialProvider = configuration.materialProvider
+            ?? VRMDefaultMaterialProvider(mode: configuration.materialMode)
+
+        var builtMaterials: [VRMBuiltMaterial] = []
+        builtMaterials.reserveCapacity(document.materials.count)
+        for (idx, material) in document.materials.enumerated() {
+            try Task.checkCancellation()
+            builtMaterials.append(try provider.makeMaterial(for: material, textures: textureCache))
+            if idx & 1 == 1 {
+                await Task.yield()
+            }
+        }
+
+        let materialMeta = builtMaterials.map {
+            VRMMaterialMeshMeta(renderOrderOffset: $0.renderOrderOffset, hasOutline: $0.outline != nil)
+        }
+        let nodeGraph = pipeline.nodeGraph
+        let greenChannels = predecodedTextures.greenChannels
+
+        let preparedMeshes: [Int: VRMPreparedMesh] = try await Task.detached(priority: .userInitiated) {
+            var prepared: [Int: VRMPreparedMesh] = [:]
+            for (nodeIdx, gltfNode) in document.gltf.nodes.enumerated() {
+                try Task.checkCancellation()
+                if let activeSceneNodes, !activeSceneNodes.contains(nodeIdx) {
+                    continue
+                }
+                guard let meshIdx = gltfNode.mesh, meshIdx >= 0, meshIdx < document.gltf.meshes.count else {
+                    continue
+                }
+                let effectiveFirstPerson = document.firstPerson.effectiveType(for: nodeIdx)
+                let splitHeadNodes: Set<Int>? = (effectiveFirstPerson == .auto && gltfNode.skin != nil && !headDescendantNodes.isEmpty)
+                    ? headDescendantNodes
+                    : nil
+                let nodeDet = nodeGraph.modelMatrices[nodeIdx].decomposedTransform().scale
+                let invertWinding = (gltfNode.skin == nil) && (nodeDet.x * nodeDet.y * nodeDet.z < 0)
+                prepared[nodeIdx] = try VRMMeshBuilder.prepareMesh(
+                    meshIndex: meshIdx,
+                    skinIndex: gltfNode.skin,
+                    document: document,
+                    nodeGraph: nodeGraph,
+                    materialMeta: materialMeta,
+                    greenChannels: greenChannels,
+                    firstPersonHeadNodes: splitHeadNodes,
+                    invertWinding: invertWinding
+                )
+            }
+            return prepared
+        }.value
+
+        var builtMeshesByNode: [Int: VRMBuiltMesh] = [:]
+        builtMeshesByNode.reserveCapacity(preparedMeshes.count)
+        for (nodeIdx, prepared) in preparedMeshes.sorted(by: { $0.key < $1.key }) {
+            try Task.checkCancellation()
+            builtMeshesByNode[nodeIdx] = try VRMMeshBuilder.finalizeMesh(prepared, builtMaterials: builtMaterials)
+            await Task.yield()
+        }
+
+        textureCache.purgePredecodedImages()
+        return assembleVRMEntity(
+            document: document,
+            configuration: configuration,
+            pipeline: pipeline,
+            textureCache: textureCache,
+            headDescendantNodes: headDescendantNodes,
+            activeSceneNodes: activeSceneNodes,
+            builtMeshesByNode: builtMeshesByNode
+        )
+    }
+
+    /// Synchronously builds a RealityKit `Entity` hierarchy and VRM ECS components from an already-parsed `VRMDocument`.
     @MainActor
     static func loadVRM(
         document: VRMDocument,
@@ -139,34 +234,87 @@ public extension Entity {
             try provider.makeMaterial(for: $0, textures: textureCache)
         }
 
+        let headDescendantNodes = Self.computeHeadDescendantNodes(document: document, nodeGraph: pipeline.nodeGraph)
+        let activeSceneNodes = Self.computeActiveSceneNodes(document: document)
+
+        var builtMeshesByNode: [Int: VRMBuiltMesh] = [:]
+        for (nodeIdx, gltfNode) in document.gltf.nodes.enumerated() {
+            if let activeSceneNodes, !activeSceneNodes.contains(nodeIdx) {
+                continue
+            }
+            guard let meshIdx = gltfNode.mesh, meshIdx >= 0, meshIdx < document.gltf.meshes.count else {
+                continue
+            }
+            let effectiveFirstPerson = document.firstPerson.effectiveType(for: nodeIdx)
+            let splitHeadNodes: Set<Int>? = (effectiveFirstPerson == .auto && gltfNode.skin != nil && !headDescendantNodes.isEmpty)
+                ? headDescendantNodes
+                : nil
+            let nodeDet = pipeline.nodeGraph.modelMatrices[nodeIdx].decomposedTransform().scale
+            let invertWinding = (gltfNode.skin == nil) && (nodeDet.x * nodeDet.y * nodeDet.z < 0)
+            builtMeshesByNode[nodeIdx] = try VRMMeshBuilder.buildMesh(
+                meshIndex: meshIdx,
+                skinIndex: gltfNode.skin,
+                document: document,
+                nodeGraph: pipeline.nodeGraph,
+                builtMaterials: builtMaterials,
+                textures: textureCache,
+                firstPersonHeadNodes: splitHeadNodes,
+                invertWinding: invertWinding
+            )
+        }
+
+        textureCache.purgePredecodedImages()
+        return assembleVRMEntity(
+            document: document,
+            configuration: configuration,
+            pipeline: pipeline,
+            textureCache: textureCache,
+            headDescendantNodes: headDescendantNodes,
+            activeSceneNodes: activeSceneNodes,
+            builtMeshesByNode: builtMeshesByNode
+        )
+    }
+
+    private nonisolated static func computeHeadDescendantNodes(
+        document: VRMDocument,
+        nodeGraph: VRMNodeGraph
+    ) -> Set<Int> {
+        if let headNode = document.humanoid.nodeIndex(for: .head) {
+            return VRMFirstPersonSplitter.collectHeadDescendantNodes(
+                headNode: headNode,
+                graph: nodeGraph
+            )
+        }
+        return []
+    }
+
+    private nonisolated static func computeActiveSceneNodes(document: VRMDocument) -> Set<Int>? {
+        guard !document.gltf.scenes.isEmpty else { return nil }
+        let sceneIdx = min(max(document.gltf.scene ?? 0, 0), document.gltf.scenes.count - 1)
+        var visited = Set<Int>()
+        var stack = document.gltf.scenes[sceneIdx].nodes
+        while let curr = stack.popLast() {
+            guard curr >= 0, curr < document.gltf.nodes.count, visited.insert(curr).inserted else { continue }
+            for child in document.gltf.nodes[curr].children {
+                stack.append(child)
+            }
+        }
+        return visited.isEmpty ? nil : visited
+    }
+
+    @MainActor
+    private static func assembleVRMEntity(
+        document: VRMDocument,
+        configuration: VRMConfiguration,
+        pipeline: VRMUpdatePipeline,
+        textureCache: VRMTextureCache,
+        headDescendantNodes: Set<Int>,
+        activeSceneNodes: Set<Int>?,
+        builtMeshesByNode: [Int: VRMBuiltMesh]
+    ) -> Entity {
         let rootEntity = Entity()
         rootEntity.name = document.meta.name
         let sortGroup = ModelSortGroup(depthPass: .none)
-
-        let headDescendantNodes: Set<Int>
-        if let headNode = document.humanoid.nodeIndex(for: .head) {
-            headDescendantNodes = VRMFirstPersonSplitter.collectHeadDescendantNodes(
-                headNode: headNode,
-                graph: pipeline.nodeGraph
-            )
-        } else {
-            headDescendantNodes = []
-        }
-
-        // Filter rendered nodes to the active glTF scene when scenes are declared
-        let activeSceneNodes: Set<Int>? = {
-            guard !document.gltf.scenes.isEmpty else { return nil }
-            let sceneIdx = min(max(document.gltf.scene ?? 0, 0), document.gltf.scenes.count - 1)
-            var visited = Set<Int>()
-            var stack = document.gltf.scenes[sceneIdx].nodes
-            while let curr = stack.popLast() {
-                guard curr >= 0, curr < document.gltf.nodes.count, visited.insert(curr).inserted else { continue }
-                for child in document.gltf.nodes[curr].children {
-                    stack.append(child)
-                }
-            }
-            return visited.isEmpty ? nil : visited
-        }()
 
         var nodeEntities: [Int: Entity] = [:]
         var skinnedBindings: [VRMSkinnedMeshBinding] = []
@@ -188,31 +336,15 @@ public extension Entity {
             )
             nodeEntities[nodeIdx] = nodeEntity
 
-            if let activeSceneNodes, !activeSceneNodes.contains(nodeIdx) {
-                continue
-            }
-            guard let meshIdx = gltfNode.mesh, meshIdx >= 0, meshIdx < document.gltf.meshes.count else {
+            guard let meshIdx = gltfNode.mesh,
+                  meshIdx >= 0, meshIdx < document.gltf.meshes.count,
+                  let built = builtMeshesByNode[nodeIdx]
+            else {
                 continue
             }
 
             let effectiveFirstPerson = document.firstPerson.effectiveType(for: nodeIdx)
-            let splitHeadNodes: Set<Int>? = (effectiveFirstPerson == .auto && gltfNode.skin != nil && !headDescendantNodes.isEmpty)
-                ? headDescendantNodes
-                : nil
-
-            let nodeDet = pipeline.nodeGraph.modelMatrices[nodeIdx].decomposedTransform().scale
-            let invertWinding = (gltfNode.skin == nil) && (nodeDet.x * nodeDet.y * nodeDet.z < 0)
             let initialMorphWeights = gltfNode.weights ?? document.gltf.meshes[meshIdx].weights
-            let built = try VRMMeshBuilder.buildMesh(
-                meshIndex: meshIdx,
-                skinIndex: gltfNode.skin,
-                document: document,
-                nodeGraph: pipeline.nodeGraph,
-                builtMaterials: builtMaterials,
-                textures: textureCache,
-                firstPersonHeadNodes: splitHeadNodes,
-                invertWinding: invertWinding
-            )
 
             let jointNames = built.jointNames
             let isSkinned = built.skeletonID != nil
