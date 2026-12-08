@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import RealityKit
 import simd
+import SwiftUI
 import VRMCore
 import VRMRealityKit
 
@@ -55,6 +56,16 @@ final class VRMViewerViewModel {
     let sceneRoot: Entity
     let cameraEntity: PerspectiveCamera
     private let avatarAnchor: Entity
+    private let keyLight = DirectionalLight()
+    private let fillLight = DirectionalLight()
+    private let lightGizmoEntity: ModelEntity = {
+        let mesh = MeshResource.generateSphere(radius: 0.055)
+        let mat = UnlitMaterial(color: .yellow)
+        let entity = ModelEntity(mesh: mesh, materials: [mat])
+        entity.name = "KeyLightGizmo"
+        entity.isEnabled = false
+        return entity
+    }()
 
     // MARK: - Loaded Avatar State
 
@@ -97,6 +108,34 @@ final class VRMViewerViewModel {
                 applySpringBone()
             }
         }
+    }
+    var isAutoOrbitLightEnabled = false {
+        didSet {
+            if !isAutoOrbitLightEnabled {
+                applyLighting()
+            }
+        }
+    }
+
+    // MARK: - Lighting
+
+    var lightAzimuth: Float = 39.0 {
+        didSet { applyLighting() }
+    }
+    var lightElevation: Float = 32.0 {
+        didSet { applyLighting() }
+    }
+    var lightIntensity: Float = 2400 {
+        didSet { applyLighting() }
+    }
+    var fillLightIntensity: Float = 1000 {
+        didSet { applyLighting() }
+    }
+    var lightColor: Color = .white {
+        didSet { applyLighting() }
+    }
+    var showsLightGizmo = false {
+        didSet { applyLighting() }
     }
 
     // MARK: - Expressions
@@ -168,17 +207,16 @@ final class VRMViewerViewModel {
     }
 
     private func setupLightingAndStage() {
-        let keyLight = DirectionalLight()
-        keyLight.light.color = .white
-        keyLight.light.intensity = 2400
-        keyLight.look(at: SIMD3<Float>(0, 1.0, 0), from: SIMD3<Float>(2.0, 3.0, 2.5), relativeTo: nil)
+        keyLight.name = "KeyLight"
         sceneRoot.addChild(keyLight)
+        sceneRoot.addChild(lightGizmoEntity)
 
-        let fillLight = DirectionalLight()
+        fillLight.name = "FillLight"
         fillLight.light.color = .white
-        fillLight.light.intensity = 1000
         fillLight.look(at: SIMD3<Float>(0, 1.0, 0), from: SIMD3<Float>(-2.0, 1.5, 1.5), relativeTo: nil)
         sceneRoot.addChild(fillLight)
+
+        applyLighting()
 
         let stageMesh = MeshResource.generateCylinder(height: 0.012, radius: 0.75)
         let stageMaterial = SimpleMaterial(color: .init(white: 0.88, alpha: 0.45), isMetallic: false)
@@ -319,6 +357,12 @@ final class VRMViewerViewModel {
             let gustZ = windZ + cos(elapsed * 1.3) * 0.45
             avatar?.vrmSpringBone?.externalForce = SIMD3<Float>(gustX, 0, gustZ)
         }
+
+        if isAutoOrbitLightEnabled {
+            let rawDeg = (lightAzimuth + elapsed * 45.0).truncatingRemainder(dividingBy: 360.0)
+            let wrappedDeg = rawDeg > 180.0 ? rawDeg - 360.0 : (rawDeg < -180.0 ? rawDeg + 360.0 : rawDeg)
+            updateKeyLightTransform(azimuthDegrees: wrappedDeg, elevationDegrees: lightElevation)
+        }
     }
 
     // MARK: - ECS Component Controls
@@ -425,6 +469,41 @@ final class VRMViewerViewModel {
     private func applySpringBone() {
         avatar?.vrmSpringBone?.isEnabled = isSpringBoneEnabled
         avatar?.vrmSpringBone?.externalForce = SIMD3<Float>(windX, 0, windZ)
+    }
+
+    func resetLighting() {
+        isAutoOrbitLightEnabled = false
+        lightAzimuth = 39.0
+        lightElevation = 32.0
+        lightIntensity = 2400
+        fillLightIntensity = 1000
+        lightColor = .white
+        applyLighting()
+    }
+
+    private func applyLighting() {
+        #if canImport(UIKit)
+        keyLight.light.color = UIColor(lightColor)
+        #elseif canImport(AppKit)
+        keyLight.light.color = NSColor(lightColor)
+        #endif
+        keyLight.light.intensity = lightIntensity
+        fillLight.light.intensity = fillLightIntensity
+        updateKeyLightTransform(azimuthDegrees: lightAzimuth, elevationDegrees: lightElevation)
+        lightGizmoEntity.isEnabled = showsLightGizmo
+    }
+
+    private func updateKeyLightTransform(azimuthDegrees: Float, elevationDegrees: Float) {
+        let az = azimuthDegrees * .pi / 180.0
+        let el = min(max(elevationDegrees, -85.0), 85.0) * .pi / 180.0
+        let dir = SIMD3<Float>(
+            sin(az) * cos(el),
+            sin(el),
+            cos(az) * cos(el)
+        )
+        let target = SIMD3<Float>(0, 1.0, 0)
+        keyLight.look(at: target, from: target + dir * 4.0, relativeTo: nil)
+        lightGizmoEntity.position = target + dir * 1.45
     }
 
     private func applyDemoPose() {

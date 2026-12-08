@@ -121,6 +121,9 @@ struct ContentView: View {
                             Toggle("Wind", isOn: $viewModel.isWindGustEnabled)
                                 .toggleStyle(.button)
                                 .controlSize(.mini)
+                            Toggle("Light", isOn: $viewModel.isAutoOrbitLightEnabled)
+                                .toggleStyle(.button)
+                                .controlSize(.mini)
                         }
                     }
 
@@ -357,6 +360,41 @@ private struct ControlsSheetView: View {
                     Toggle("Show SpringBone Gizmos", isOn: $viewModel.showsSpringBoneGizmos)
                     Button("Reset SpringBones & Wind") {
                         viewModel.resetSpringBones()
+                    }
+                }
+
+                Section {
+                    Toggle("Auto Orbit Light", isOn: $viewModel.isAutoOrbitLightEnabled)
+                    Toggle("Show Light Position", isOn: $viewModel.showsLightGizmo)
+                    VStack(alignment: .leading) {
+                        Text("Azimuth: \(Int(viewModel.lightAzimuth))°")
+                            .font(.caption)
+                        Slider(value: $viewModel.lightAzimuth, in: -180...180)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Elevation: \(Int(viewModel.lightElevation))°")
+                            .font(.caption)
+                        Slider(value: $viewModel.lightElevation, in: -60...85)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Key Light Intensity: \(Int(viewModel.lightIntensity))")
+                            .font(.caption)
+                        Slider(value: $viewModel.lightIntensity, in: 0...6000)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Fill Light Intensity: \(Int(viewModel.fillLightIntensity))")
+                            .font(.caption)
+                        Slider(value: $viewModel.fillLightIntensity, in: 0...3000)
+                    }
+                    ColorPicker("Key Light Color", selection: $viewModel.lightColor, supportsOpacity: false)
+                } header: {
+                    HStack {
+                        Text("Lighting")
+                        Spacer()
+                        Button("Reset") {
+                            viewModel.resetLighting()
+                        }
+                        .font(.caption)
                     }
                 }
 
