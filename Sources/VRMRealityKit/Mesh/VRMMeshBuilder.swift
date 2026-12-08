@@ -154,7 +154,7 @@ enum VRMMeshBuilder {
                 part.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
             }
             if let uvs1 {
-                part.textureCoordinates1 = MeshBuffers.TextureCoordinates(uvs1)
+                part[MeshBuffers.custom("TEXCOORD_1", type: SIMD2<Float>.self)] = MeshBuffer(uvs1)
             }
             if let tangents {
                 part.tangents = MeshBuffers.Tangents(tangents)
@@ -171,13 +171,15 @@ enum VRMMeshBuilder {
                 let jointIndices0 = try reader.readJointIndices(accessorIndex: jointsAcc)
                 let jointWeights0 = try reader.readVec4(accessorIndex: weightsAcc)
 
-                let hasSecondSet = prim.attributes["JOINTS_1"] != nil && prim.attributes["WEIGHTS_1"] != nil
-                let jointIndices1: [SIMD4<UInt32>]? = hasSecondSet
-                    ? (try? reader.readJointIndices(accessorIndex: prim.attributes["JOINTS_1"]!))
-                    : nil
-                let jointWeights1: [SIMD4<Float>]? = hasSecondSet
-                    ? (try? reader.readVec4(accessorIndex: prim.attributes["WEIGHTS_1"]!))
-                    : nil
+                var jointIndices1: [SIMD4<UInt16>]?
+                var jointWeights1: [SIMD4<Float>]?
+                if let j1Acc = prim.attributes["JOINTS_1"],
+                   let w1Acc = prim.attributes["WEIGHTS_1"],
+                   let j1 = try? reader.readJointIndices(accessorIndex: j1Acc),
+                   let w1 = try? reader.readVec4(accessorIndex: w1Acc) {
+                    jointIndices1 = j1
+                    jointWeights1 = w1
+                }
 
                 let influencesPerVertex = (jointIndices1 != nil && jointWeights1 != nil) ? 8 : 4
                 var influences: [MeshJointInfluence] = []

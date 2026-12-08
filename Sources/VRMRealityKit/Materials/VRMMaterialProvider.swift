@@ -362,8 +362,8 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             )
 
             let baseTint = Self.colorFromSIMD4(mtoon.baseColorFactor)
-            if let baseTex = textures.materialTexture(at: mtoon.baseColorTextureIndex, semantic: .color) {
-                material.baseColor = CustomMaterial.BaseColor(tint: baseTint, texture: baseTex)
+            if let baseTex = textures.texture(at: mtoon.baseColorTextureIndex, semantic: .color) {
+                material.baseColor = CustomMaterial.BaseColor(tint: baseTint, texture: .init(baseTex))
             } else {
                 material.baseColor = CustomMaterial.BaseColor(tint: baseTint)
             }
