@@ -991,6 +991,78 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
 /// Applies runtime Expression material color & texture transform overrides onto RealityKit `Material`s.
 @MainActor
 enum VRMMaterialRuntimeUpdater {
+    static func applyVertexColorTint(
+        _ tint: SIMD4<Float>,
+        to material: any Material,
+        baseMaterial: VRMMaterial?,
+        textures: VRMTextureCache? = nil,
+        isOutline: Bool = false
+    ) -> any Material {
+        let baseColor: SIMD4<Float>
+        let mtoonRef: VRMMToonMaterial?
+        switch baseMaterial {
+        case .mtoon(let m):
+            baseColor = m.baseColorFactor
+            mtoonRef = m
+        case .pbr(let s), .unlit(let s):
+            baseColor = s.baseColorFactor
+            mtoonRef = nil
+        case nil:
+            baseColor = SIMD4<Float>(1, 1, 1, 1)
+            mtoonRef = nil
+        }
+        let multiplied = SIMD4<Float>(
+            baseColor.x * tint.x,
+            baseColor.y * tint.y,
+            baseColor.z * tint.z,
+            baseColor.w * tint.w
+        )
+
+        #if !os(visionOS) && canImport(Metal)
+        if var custom = material as? CustomMaterial {
+            custom.baseColor.tint = VRMDefaultMaterialProvider.colorFromSIMD4(multiplied)
+            if let mtoon = mtoonRef {
+                applyMToonControl(
+                    direction: VRMLightingComponent.defaultLightDirection,
+                    color: SIMD3<Float>(1, 1, 1),
+                    uvScale: mtoon.textureScale,
+                    uvOffset: mtoon.textureOffset,
+                    baseAlpha: multiplied.w,
+                    isOpaque: mtoon.alphaMode == .opaque,
+                    normalScale: mtoon.normalTextureScale,
+                    emissiveStrength: mtoon.emissiveStrength,
+                    rimLightingMix: mtoon.rimLightingMixFactor,
+                    to: &custom
+                )
+                if !isOutline, let textures {
+                    let tintedShade = SIMD3<Float>(
+                        mtoon.shadeColorFactor.x * tint.x,
+                        mtoon.shadeColorFactor.y * tint.y,
+                        mtoon.shadeColorFactor.z * tint.z
+                    )
+                    let shadeTex = mtoon.shadeMultiplyTextureIndex != nil
+                        ? textures.tintedTexture(at: mtoon.shadeMultiplyTextureIndex, factor: tintedShade, cacheResult: false)
+                        : textures.solidColorTexture(rgba: SIMD4<Float>(tintedShade.x, tintedShade.y, tintedShade.z, 1.0))
+                    if let shadeTex {
+                        custom.custom.texture = CustomMaterial.Texture(shadeTex)
+                    }
+                }
+            }
+            return custom
+        }
+        #endif
+
+        if var pbr = material as? PhysicallyBasedMaterial {
+            pbr.baseColor.tint = VRMDefaultMaterialProvider.colorFromSIMD4(multiplied)
+            return pbr
+        }
+        if var unlit = material as? UnlitMaterial {
+            unlit.color.tint = VRMDefaultMaterialProvider.colorFromSIMD4(multiplied)
+            return unlit
+        }
+        return material
+    }
+
     static func applyColorOverrides(
         _ overrides: [VRMMaterialColorOverride],
         to material: any Material,

@@ -123,6 +123,16 @@ public enum VRMLoaderCore {
         )
     }
 
+    private static func normalizedVRM0SpecVersion(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "0.0" : trimmed
+    }
+
+    private static func nonEmptyTrimmed(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : raw
+    }
+
     private static func extractVersionAndMeta(from gltf: GLTFDocument) throws -> (VRMVersion, VRMMeta) {
         if let vrm1Raw = gltf.extensions?["VRMC_vrm"] {
             let vrm1 = try vrm1Raw.decode(VRM1Extension.self)
@@ -130,7 +140,7 @@ public enum VRMLoaderCore {
         }
         if let vrm0Raw = gltf.extensions?["VRM"] {
             let vrm0 = try vrm0Raw.decode(VRM0Extension.self)
-            return (.vrm0(specVersion: vrm0.specVersion ?? "0.0"), makeVRM0Meta(vrm0, gltf: gltf))
+            return (.vrm0(specVersion: normalizedVRM0SpecVersion(vrm0.specVersion)), makeVRM0Meta(vrm0, gltf: gltf))
         }
         throw VRMError.missingVRMExtension
     }
@@ -263,10 +273,10 @@ public enum VRMLoaderCore {
 
         return VRMMeta(
             name: m0?.title ?? "Untitled VRM",
-            version: m0?.version,
-            authors: m0?.author.map { [$0] } ?? [],
-            contactInformation: m0?.contactInformation,
-            references: m0?.reference.map { [$0] } ?? [],
+            version: nonEmptyTrimmed(m0?.version),
+            authors: nonEmptyTrimmed(m0?.author).map { [$0] } ?? [],
+            contactInformation: nonEmptyTrimmed(m0?.contactInformation),
+            references: nonEmptyTrimmed(m0?.reference).map { [$0] } ?? [],
             thumbnailImageIndex: thumbnailImageIndex,
             licenseURL: "https://vrm.dev/licenses/1.0/",
             avatarPermission: migratedPermission,
@@ -754,7 +764,7 @@ public enum VRMLoaderCore {
 
         var fpAnnotations: [VRMFirstPersonAnnotation] = []
         for ann in fp0?.meshAnnotations ?? [] {
-            let fpType = mapVRM0FirstPersonFlag(ann.firstPersonFlag)
+            let fpType = mapVRM0FirstPersonFlag(ann.firstPersonFlag ?? "Auto")
             for nodeIdx in meshToNodes[ann.mesh] ?? [] {
                 fpAnnotations.append(VRMFirstPersonAnnotation(node: nodeIdx, type: fpType))
             }
@@ -768,7 +778,7 @@ public enum VRMLoaderCore {
         let materials = migrateVRM0Materials(vrm0.materialProperties, gltf: gltf)
 
         return VRMDocument(
-            version: .vrm0(specVersion: vrm0.specVersion ?? "0.0"),
+            version: .vrm0(specVersion: normalizedVRM0SpecVersion(vrm0.specVersion)),
             gltf: gltf,
             binaryChunk: binaryChunk,
             requiresVRM0CoordinateConversion: true,
@@ -1198,6 +1208,12 @@ public enum VRMLoaderCore {
         case "Opaque":
             return (.opaque, false)
         default:
+            if p.keywordMap["_ALPHATEST_ON"] == true {
+                return (.mask, false)
+            }
+            if p.keywordMap["_ALPHABLEND_ON"] == true {
+                return (.blend, (p.floatProperties["_ZWrite"] ?? 0) > 0.5)
+            }
             return (fallbackAlphaMode, false)
         }
     }

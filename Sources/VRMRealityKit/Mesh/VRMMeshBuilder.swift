@@ -62,8 +62,10 @@ struct VRMPreparedMeshBucket: @unchecked Sendable {
     let key: VRMRenderBucketKey
     let surfaceContents: MeshResource.Contents
     let materialIndices: [Int]
+    let vertexColorTints: [SIMD4<Float>?]
     let outlineContents: MeshResource.Contents?
     let outlineMaterialIndices: [Int]
+    let outlineVertexColorTints: [SIMD4<Float>?]
 }
 
 /// CPU-prepared mesh geometry, skinning skeleton, and morph metadata built off `@MainActor`.
@@ -119,31 +121,43 @@ enum VRMMeshBuilder {
             firstPersonHeadNodes: firstPersonHeadNodes,
             invertWinding: invertWinding
         )
-        return try finalizeMesh(prepared, builtMaterials: builtMaterials)
+        return try finalizeMesh(prepared, builtMaterials: builtMaterials, documentMaterials: document.materials, textures: textures)
     }
 
     /// Uploads CPU-prepared `MeshResource.Contents` into RealityKit `MeshResource`s on `@MainActor`.
     @MainActor
     static func finalizeMesh(
         _ prepared: VRMPreparedMesh,
-        builtMaterials: [VRMBuiltMaterial]
+        builtMaterials: [VRMBuiltMaterial],
+        documentMaterials: [VRMMaterial] = [],
+        textures: VRMTextureCache? = nil
     ) throws -> VRMBuiltMesh {
         func finalizeBuckets(_ buckets: [VRMPreparedMeshBucket]) throws -> [VRMBuiltMeshBucket] {
             var out: [VRMBuiltMeshBucket] = []
             out.reserveCapacity(buckets.count)
             for bucket in buckets {
                 let meshRes = try MeshResource.generate(from: bucket.surfaceContents)
-                let surfaceMaterials: [any Material] = bucket.materialIndices.map { matIdx in
-                    (matIdx >= 0 && matIdx < builtMaterials.count) ? builtMaterials[matIdx].surface : SimpleMaterial()
+                let surfaceMaterials: [any Material] = bucket.materialIndices.enumerated().map { slotIdx, matIdx in
+                    let base: any Material = (matIdx >= 0 && matIdx < builtMaterials.count) ? builtMaterials[matIdx].surface : SimpleMaterial()
+                    if slotIdx < bucket.vertexColorTints.count, let tint = bucket.vertexColorTints[slotIdx] {
+                        let vrmMat: VRMMaterial? = (matIdx >= 0 && matIdx < documentMaterials.count) ? documentMaterials[matIdx] : nil
+                        return VRMMaterialRuntimeUpdater.applyVertexColorTint(tint, to: base, baseMaterial: vrmMat, textures: textures, isOutline: false)
+                    }
+                    return base
                 }
                 let outlineRes: MeshResource?
                 let outlineMaterials: [any Material]
                 if let outlineContents = bucket.outlineContents {
                     outlineRes = try MeshResource.generate(from: outlineContents)
-                    outlineMaterials = bucket.outlineMaterialIndices.map { matIdx in
-                        (matIdx >= 0 && matIdx < builtMaterials.count)
+                    outlineMaterials = bucket.outlineMaterialIndices.enumerated().map { slotIdx, matIdx in
+                        let base: any Material = (matIdx >= 0 && matIdx < builtMaterials.count)
                             ? (builtMaterials[matIdx].outline ?? SimpleMaterial())
                             : SimpleMaterial()
+                        if slotIdx < bucket.outlineVertexColorTints.count, let tint = bucket.outlineVertexColorTints[slotIdx] {
+                            let vrmMat: VRMMaterial? = (matIdx >= 0 && matIdx < documentMaterials.count) ? documentMaterials[matIdx] : nil
+                            return VRMMaterialRuntimeUpdater.applyVertexColorTint(tint, to: base, baseMaterial: vrmMat, textures: textures, isOutline: true)
+                        }
+                        return base
                     }
                 } else {
                     outlineRes = nil
@@ -192,8 +206,10 @@ enum VRMMeshBuilder {
         struct BucketAccumulator {
             var parts: [MeshResource.Part] = []
             var materialIndices: [Int] = []
+            var vertexColorTints: [SIMD4<Float>?] = []
             var outlineParts: [MeshResource.Part] = []
             var outlineMaterialIndices: [Int] = []
+            var outlineVertexColorTints: [SIMD4<Float>?] = []
         }
         var bodyAccum: [VRMRenderBucketKey: BucketAccumulator] = [:]
         var headAccum: [VRMRenderBucketKey: BucketAccumulator] = [:]
@@ -209,6 +225,7 @@ enum VRMMeshBuilder {
         // Build topologically sorted Skeleton (parentIndex < jointIndex and single root required by RealityKit)
         if let skinIdx = skinIndex, skinIdx >= 0, skinIdx < document.gltf.skins.count {
             let skin = document.gltf.skins[skinIdx]
+            if !skin.joints.isEmpty {
             let skelID = "vrm_skeleton_\(skinIdx)"
             let graph = nodeGraph ?? VRMNodeGraph(document: document)
             let built = try buildSkeleton(id: skelID, skin: skin, document: document, graph: graph, reader: reader)
@@ -219,6 +236,7 @@ enum VRMMeshBuilder {
             jointParentIndices = built.sortedParentIndices
             jointNames = built.jointNames
             oldToNewJointIndex = built.oldToNewJointIndex
+            }
         }
 
         // Collect morph target names
@@ -334,6 +352,24 @@ enum VRMMeshBuilder {
             }
             if let uvs1 {
                 part[MeshBuffers.custom("TEXCOORD_1", type: SIMD2<Float>.self)] = MeshBuffer(uvs1)
+            }
+            var vertexColorTint: SIMD4<Float>?
+            if let colorAcc = prim.attributes["COLOR_0"],
+               let colors = try? reader.readColor0(accessorIndex: colorAcc),
+               colors.count == positions.count,
+               !colors.isEmpty {
+                part[MeshBuffers.custom("COLOR_0", type: SIMD4<Float>.self)] = MeshBuffer(colors)
+                let first = colors[0]
+                let isUniform = colors.allSatisfy { c in
+                    abs(c.x - first.x) < 1e-4 &&
+                    abs(c.y - first.y) < 1e-4 &&
+                    abs(c.z - first.z) < 1e-4 &&
+                    abs(c.w - first.w) < 1e-4
+                }
+                if isUniform,
+                   abs(first.x - 1.0) > 1e-4 || abs(first.y - 1.0) > 1e-4 || abs(first.z - 1.0) > 1e-4 || abs(first.w - 1.0) > 1e-4 {
+                    vertexColorTint = first
+                }
             }
             if let tangents {
                 part.tangents = MeshBuffers.Tangents(tangents)
@@ -568,6 +604,7 @@ enum VRMMeshBuilder {
                 p.materialIndex = acc.materialIndices.count
                 acc.parts.append(p)
                 acc.materialIndices.append(resolvedMatIdx)
+                acc.vertexColorTints.append(vertexColorTint)
                 if hasOutline,
                    let op = makeMaskedOutlinePart(
                        from: p,
@@ -577,6 +614,7 @@ enum VRMMeshBuilder {
                    ) {
                     acc.outlineParts.append(op)
                     acc.outlineMaterialIndices.append(resolvedMatIdx)
+                    acc.outlineVertexColorTints.append(vertexColorTint)
                 }
                 dict[bucketKey] = acc
             }
@@ -641,8 +679,10 @@ enum VRMMeshBuilder {
                     key: key,
                     surfaceContents: surfaceContents,
                     materialIndices: acc.materialIndices,
+                    vertexColorTints: acc.vertexColorTints,
                     outlineContents: outlineContents,
-                    outlineMaterialIndices: acc.outlineMaterialIndices
+                    outlineMaterialIndices: acc.outlineMaterialIndices,
+                    outlineVertexColorTints: acc.outlineVertexColorTints
                 ))
             }
             return out
@@ -820,6 +860,7 @@ enum VRMMeshBuilder {
         // Compute nearest ancestor joint in original joint indices (skipping non-joint intermediate nodes)
         var oldParent: [Int?] = Array(repeating: nil, count: jointCount)
         for (jIdx, nodeIdx) in skin.joints.enumerated() {
+            guard nodeIdx >= 0, nodeIdx < graph.nodeCount else { continue }
             var ancestor = graph.parents[nodeIdx]
             var seen = Set<Int>([nodeIdx])
             while let anc = ancestor {
@@ -896,16 +937,22 @@ enum VRMMeshBuilder {
         for (i, oldIdx) in sortedOldIndices.enumerated() {
             let newIdx = i + indexShift
             let nodeIdx = skin.joints[oldIdx]
+            let rawNodeName = (nodeIdx >= 0 && nodeIdx < document.gltf.nodes.count)
+                ? document.gltf.nodes[nodeIdx].name
+                : nil
             let jointName = sanitizedJointName(
-                nodeName: document.gltf.nodes[nodeIdx].name,
+                nodeName: rawNodeName,
                 fallbackIndex: newIdx,
                 nodeIndex: nodeIdx
             )
             let parentOldIdx = oldParent[oldIdx]
             let parentNewIdx: Int? = parentOldIdx.map { oldToNew[$0] } ?? (needsSyntheticRoot ? 0 : nil)
-            let parentNodeIdx: Int? = parentOldIdx.map { skin.joints[$0] }
+            let rawParentNodeIdx: Int? = parentOldIdx.map { skin.joints[$0] }
+            let parentNodeIdx: Int? = rawParentNodeIdx.flatMap { ($0 >= 0 && $0 < graph.nodeCount) ? $0 : nil }
 
-            let rest = graph.relativeTransform(of: nodeIdx, relativeTo: parentNodeIdx)
+            let rest: VRMTransform = (nodeIdx >= 0 && nodeIdx < graph.nodeCount)
+                ? graph.relativeTransform(of: nodeIdx, relativeTo: parentNodeIdx)
+                : .identity
             let restTransform = Transform(
                 scale: rest.scale,
                 rotation: rest.rotation.simdQuat,
