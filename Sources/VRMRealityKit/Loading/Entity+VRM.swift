@@ -159,7 +159,8 @@ public extension Entity {
                     return "\(base)_\(nIdx)"
                 }
 
-                if let skelID = built.skeletonID {
+                if let skelID = built.skeletonID, let skel = built.skeleton {
+                    modelEntity.components.set(SkeletalPosesComponent(poses: [SkeletalPose(id: skelID, from: skel)]))
                     skinnedBindings.append(VRMSkinnedMeshBinding(
                         nodeIndex: nodeIdx,
                         isOutline: false,
@@ -190,7 +191,8 @@ public extension Entity {
                     outlineEntity.components.set(VRMOutlineTagComponent(nodeIndex: nodeIdx))
                     outlineEntity.components.set(DynamicLightShadowComponent(castsShadow: false))
                     outlineEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
-                    if let skelID = built.skeletonID {
+                    if let skelID = built.skeletonID, let skel = built.skeleton {
+                        outlineEntity.components.set(SkeletalPosesComponent(poses: [SkeletalPose(id: skelID, from: skel)]))
                         skinnedBindings.append(VRMSkinnedMeshBinding(
                             nodeIndex: nodeIdx,
                             isOutline: true,

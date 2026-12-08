@@ -16,6 +16,7 @@ struct VRMBuiltMesh {
     /// Dedicated outline-only `MeshResource` & materials containing only primitives where outline is enabled.
     let outlineMeshResource: MeshResource?
     let outlineMaterials: [any Material]
+    let skeleton: MeshResource.Skeleton?
     let skeletonID: String?
     let jointNodeIndices: [Int]
     let jointParentIndices: [Int?]
@@ -49,17 +50,19 @@ enum VRMMeshBuilder {
         var skeletonID: String?
         var jointNodeIndices: [Int] = []
         var jointParentIndices: [Int?] = []
+        var oldToNewJointIndex: [Int] = []
 
-        // Build Skeleton if this node is skinned
+        // Build topologically sorted Skeleton (parentIndex < jointIndex required by RealityKit)
         if let skinIdx = skinIndex, skinIdx >= 0, skinIdx < document.gltf.skins.count {
             let skin = document.gltf.skins[skinIdx]
             let skelID = "vrm_skeleton_\(skinIdx)"
-            let (builtSkel, parentIndices) = try buildSkeleton(id: skelID, skin: skin, document: document, reader: reader)
-            skeleton = builtSkel
-            contents.skeletons = MeshSkeletonCollection([builtSkel])
+            let built = try buildSkeleton(id: skelID, skin: skin, document: document, reader: reader)
+            skeleton = built.skeleton
+            contents.skeletons = MeshSkeletonCollection([built.skeleton])
             skeletonID = skelID
-            jointNodeIndices = skin.joints
-            jointParentIndices = parentIndices
+            jointNodeIndices = built.sortedNodeIndices
+            jointParentIndices = built.sortedParentIndices
+            oldToNewJointIndex = built.oldToNewJointIndex
         }
 
         // Collect morph target names
@@ -185,6 +188,10 @@ enum VRMMeshBuilder {
                 var influences: [MeshJointInfluence] = []
                 influences.reserveCapacity(positions.count * influencesPerVertex)
 
+                func remapJoint(_ raw: UInt16) -> Int {
+                    let idx = Int(raw)
+                    return (idx >= 0 && idx < oldToNewJointIndex.count) ? oldToNewJointIndex[idx] : 0
+                }
                 for v in 0..<positions.count {
                     let j0 = jointIndices0[v]
                     let w0 = jointWeights0[v]
@@ -193,21 +200,21 @@ enum VRMMeshBuilder {
                         let w1 = w1Arr[v]
                         let sum = w0.x + w0.y + w0.z + w0.w + w1.x + w1.y + w1.z + w1.w
                         let invSum: Float = sum > 1e-6 ? (1.0 / sum) : 1.0
-                        influences.append(MeshJointInfluence(jointIndex: Int(j0.x), weight: w0.x * invSum))
-                        influences.append(MeshJointInfluence(jointIndex: Int(j0.y), weight: w0.y * invSum))
-                        influences.append(MeshJointInfluence(jointIndex: Int(j0.z), weight: w0.z * invSum))
-                        influences.append(MeshJointInfluence(jointIndex: Int(j0.w), weight: w0.w * invSum))
-                        influences.append(MeshJointInfluence(jointIndex: Int(j1.x), weight: w1.x * invSum))
-                        influences.append(MeshJointInfluence(jointIndex: Int(j1.y), weight: w1.y * invSum))
-                        influences.append(MeshJointInfluence(jointIndex: Int(j1.z), weight: w1.z * invSum))
-                        influences.append(MeshJointInfluence(jointIndex: Int(j1.w), weight: w1.w * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.x), weight: w0.x * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.y), weight: w0.y * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.z), weight: w0.z * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.w), weight: w0.w * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.x), weight: w1.x * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.y), weight: w1.y * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.z), weight: w1.z * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.w), weight: w1.w * invSum))
                     } else {
                         let sum = w0.x + w0.y + w0.z + w0.w
                         let invSum: Float = sum > 1e-6 ? (1.0 / sum) : 1.0
-                        influences.append(MeshJointInfluence(jointIndex: Int(j0.x), weight: w0.x * invSum))
-                        influences.append(MeshJointInfluence(jointIndex: Int(j0.y), weight: w0.y * invSum))
-                        influences.append(MeshJointInfluence(jointIndex: Int(j0.z), weight: w0.z * invSum))
-                        influences.append(MeshJointInfluence(jointIndex: Int(j0.w), weight: w0.w * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.x), weight: w0.x * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.y), weight: w0.y * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.z), weight: w0.z * invSum))
+                        influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.w), weight: w0.w * invSum))
                     }
                 }
                 part.skeletonID = skeletonID
@@ -282,6 +289,7 @@ enum VRMMeshBuilder {
             renderOrderOffsets: renderOrderOffsets,
             outlineMeshResource: outlineMeshResource,
             outlineMaterials: outlineMaterials,
+            skeleton: skeleton,
             skeletonID: skeletonID,
             jointNodeIndices: jointNodeIndices,
             jointParentIndices: jointParentIndices,
@@ -391,54 +399,61 @@ enum VRMMeshBuilder {
         return (tangents, bitangents)
     }
 
+    private struct BuiltSkeleton {
+        let skeleton: MeshResource.Skeleton
+        let sortedNodeIndices: [Int]
+        let sortedParentIndices: [Int?]
+        let oldToNewJointIndex: [Int]
+    }
+
     private static func buildSkeleton(
         id: String,
         skin: GLTFSkin,
         document: VRMDocument,
         reader: GLTFBufferReader
-    ) throws -> (MeshResource.Skeleton, [Int?]) {
+    ) throws -> BuiltSkeleton {
         let jointCount = skin.joints.count
         let graph = VRMNodeGraph(document: document)
 
-        // Map glTF nodeIndex -> skeleton joint index
-        var nodeToJoint: [Int: Int] = [:]
+        // Map glTF nodeIndex -> original skin joint index
+        var nodeToOldJoint: [Int: Int] = [:]
         for (jIdx, nodeIdx) in skin.joints.enumerated() {
-            nodeToJoint[nodeIdx] = jIdx
+            nodeToOldJoint[nodeIdx] = jIdx
         }
 
-        var jointNames: [String] = []
-        var parentIndices: [Int?] = []
-        var restTransforms: [Transform] = []
-        jointNames.reserveCapacity(jointCount)
-        parentIndices.reserveCapacity(jointCount)
-        restTransforms.reserveCapacity(jointCount)
-
+        // Compute parent in original joint indices
+        var oldParent: [Int?] = Array(repeating: nil, count: jointCount)
         for (jIdx, nodeIdx) in skin.joints.enumerated() {
-            let nodeName = document.gltf.nodes[nodeIdx].name ?? "joint_\(jIdx)"
-            jointNames.append("\(nodeName)_\(nodeIdx)")
-
-            let parentJoint: Int?
-            if let parentNode = graph.parents[nodeIdx], let pj = nodeToJoint[parentNode] {
-                parentJoint = pj
-            } else {
-                parentJoint = nil
+            if let parentNode = graph.parents[nodeIdx], let pj = nodeToOldJoint[parentNode] {
+                oldParent[jIdx] = pj
             }
-            parentIndices.append(parentJoint)
-
-            let rest = (parentJoint == nil)
-                ? graph.modelMatrices[nodeIdx].decomposedTransform()
-                : graph.restTransforms[nodeIdx]
-            restTransforms.append(Transform(
-                scale: rest.scale,
-                rotation: rest.rotation.simdQuat,
-                translation: rest.translation
-            ))
         }
 
-        var inverseBindMatrices: [simd_float4x4]
+        // Topologically sort joints so parentIndex < jointIndex is strictly guaranteed for RealityKit
+        var sortedOldIndices: [Int] = []
+        sortedOldIndices.reserveCapacity(jointCount)
+        var visited = [Bool](repeating: false, count: jointCount)
+        func visit(_ oldIdx: Int) {
+            guard oldIdx >= 0, oldIdx < jointCount, !visited[oldIdx] else { return }
+            visited[oldIdx] = true
+            if let p = oldParent[oldIdx] {
+                visit(p)
+            }
+            sortedOldIndices.append(oldIdx)
+        }
+        for i in 0..<jointCount {
+            visit(i)
+        }
+
+        var oldToNew = [Int](repeating: 0, count: jointCount)
+        for (newIdx, oldIdx) in sortedOldIndices.enumerated() {
+            oldToNew[oldIdx] = newIdx
+        }
+
+        let rawIBMs: [simd_float4x4]
         if let ibmAccessor = skin.inverseBindMatrices {
             let rawMatrices = try reader.readMat4(accessorIndex: ibmAccessor)
-            inverseBindMatrices = rawMatrices.map { elements in
+            rawIBMs = rawMatrices.map { elements in
                 var m = VRMMatrix4x4(columnMajor: elements)
                 if document.requiresVRM0CoordinateConversion {
                     m = VRMCoordinateConverter.convertVRM0MatrixToVRM1(m)
@@ -446,21 +461,48 @@ enum VRMMeshBuilder {
                 return m.simdMatrix
             }
         } else {
-            inverseBindMatrices = Array(repeating: matrix_identity_float4x4, count: jointCount)
+            rawIBMs = Array(repeating: matrix_identity_float4x4, count: jointCount)
         }
 
+        var sortedNodeIndices: [Int] = []
+        var sortedParentIndices: [Int?] = []
         var joints: [MeshResource.Skeleton.Joint] = []
+        sortedNodeIndices.reserveCapacity(jointCount)
+        sortedParentIndices.reserveCapacity(jointCount)
         joints.reserveCapacity(jointCount)
-        for i in 0..<jointCount {
+
+        for (newIdx, oldIdx) in sortedOldIndices.enumerated() {
+            let nodeIdx = skin.joints[oldIdx]
+            let nodeName = document.gltf.nodes[nodeIdx].name ?? "joint_\(newIdx)"
+            let jointName = "\(nodeName)_\(nodeIdx)"
+            let parentNewIdx: Int? = oldParent[oldIdx].map { oldToNew[$0] }
+
+            let rest = (parentNewIdx == nil)
+                ? graph.modelMatrices[nodeIdx].decomposedTransform()
+                : graph.restTransforms[nodeIdx]
+            let restTransform = Transform(
+                scale: rest.scale,
+                rotation: rest.rotation.simdQuat,
+                translation: rest.translation
+            )
+            let ibm = (oldIdx < rawIBMs.count) ? rawIBMs[oldIdx] : matrix_identity_float4x4
+
+            sortedNodeIndices.append(nodeIdx)
+            sortedParentIndices.append(parentNewIdx)
             joints.append(MeshResource.Skeleton.Joint(
-                name: jointNames[i],
-                parentIndex: parentIndices[i],
-                inverseBindPoseMatrix: inverseBindMatrices[i],
-                restPoseTransform: restTransforms[i]
+                name: jointName,
+                parentIndex: parentNewIdx,
+                inverseBindPoseMatrix: ibm,
+                restPoseTransform: restTransform
             ))
         }
 
-        return (MeshResource.Skeleton(id: id, joints: joints), parentIndices)
+        return BuiltSkeleton(
+            skeleton: MeshResource.Skeleton(id: id, joints: joints),
+            sortedNodeIndices: sortedNodeIndices,
+            sortedParentIndices: sortedParentIndices,
+            oldToNewJointIndex: oldToNew
+        )
     }
 }
 #endif
