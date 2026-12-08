@@ -121,7 +121,7 @@ final class VRMViewerViewModel {
     // MARK: - Loading
 
     func loadBundledSample() async {
-        guard let url = Bundle.module.url(forResource: "Seed-san", withExtension: "vrm")
+        guard let url = Bundle.main.url(forResource: "Seed-san", withExtension: "vrm")
             ?? Bundle.main.url(forResource: "Seed-san", withExtension: "vrm")
         else {
             errorMessage = "Bundled Seed-san.vrm was not found in app resources."
