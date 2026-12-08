@@ -41,6 +41,12 @@ public extension Entity {
         set { components[VRMAnimationComponent.self] = newValue }
     }
 
+    /// VRM dynamic MToon lighting component, if present on this entity.
+    var vrmLighting: VRMLightingComponent? {
+        get { components[VRMLightingComponent.self] }
+        set { components[VRMLightingComponent.self] = newValue }
+    }
+
     /// Returns the RealityKit `Entity` corresponding to the given glTF node index, if present.
     @MainActor
     func vrmNodeEntity(at nodeIndex: Int) -> Entity? {

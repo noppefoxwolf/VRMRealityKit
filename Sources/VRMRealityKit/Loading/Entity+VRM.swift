@@ -32,6 +32,13 @@ public struct VRMConfiguration {
     public var springBone: VRMSpringBoneConfiguration
     public var viewMode: VRMComponent.ViewMode
     public var isOutlineEnabled: Bool
+    /// Extra bounding-box margin (meters) applied to skinned `ModelComponent.boundsMargin` to prevent
+    /// frustum culling and visionOS passthrough depth-reprojection clipping when deformed beyond rest pose.
+    public var skinnedMeshBoundsMargin: Float
+    /// Enables `DynamicLightShadowComponent` on opaque/cutout surface meshes (transparent overlays are excluded).
+    public var castsDynamicShadow: Bool
+    /// Enables `GroundingShadowComponent` on opaque/cutout surface meshes (useful on visionOS and AR).
+    public var castsGroundingShadow: Bool
     public var registersSystemAutomatically: Bool
 
     public static var `default`: VRMConfiguration {
@@ -44,6 +51,9 @@ public struct VRMConfiguration {
         springBone: VRMSpringBoneConfiguration = VRMSpringBoneConfiguration(),
         viewMode: VRMComponent.ViewMode = .thirdPerson,
         isOutlineEnabled: Bool = true,
+        skinnedMeshBoundsMargin: Float = 0.5,
+        castsDynamicShadow: Bool = true,
+        castsGroundingShadow: Bool = true,
         registersSystemAutomatically: Bool = true
     ) {
         self.materialMode = materialMode
@@ -51,6 +61,9 @@ public struct VRMConfiguration {
         self.springBone = springBone
         self.viewMode = viewMode
         self.isOutlineEnabled = isOutlineEnabled
+        self.skinnedMeshBoundsMargin = skinnedMeshBoundsMargin
+        self.castsDynamicShadow = castsDynamicShadow
+        self.castsGroundingShadow = castsGroundingShadow
         self.registersSystemAutomatically = registersSystemAutomatically
     }
 }
@@ -199,6 +212,26 @@ public extension Entity {
                 let maxOrder = renderOrderOffsets.max() ?? 0
                 modelEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
 
+                if isSkinned && configuration.skinnedMeshBoundsMargin > 0 {
+                    modelEntity.model?.boundsMargin = configuration.skinnedMeshBoundsMargin
+                }
+
+                let validMatIndices = materialIndices.filter { $0 >= 0 && $0 < document.materials.count }
+                let isTransparentOverlay = !validMatIndices.isEmpty && validMatIndices.allSatisfy { idx in
+                    switch document.materials[idx] {
+                    case .mtoon(let m):
+                        return m.alphaMode == .blend && !m.transparentWithZWrite
+                    case .pbr(let s), .unlit(let s):
+                        return s.alphaMode == .blend
+                    }
+                }
+                modelEntity.components.set(DynamicLightShadowComponent(
+                    castsShadow: configuration.castsDynamicShadow && !isTransparentOverlay
+                ))
+                modelEntity.components.set(GroundingShadowComponent(
+                    castsShadow: configuration.castsGroundingShadow && !isTransparentOverlay
+                ))
+
                 materialBindings.append(VRMMaterialSlotBinding(
                     nodeIndex: nodeIdx,
                     role: role,
@@ -238,7 +271,11 @@ public extension Entity {
                     outlineEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")\(nameSuffix)_outline"
                     outlineEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: outlineRole))
                     outlineEntity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    outlineEntity.components.set(GroundingShadowComponent(castsShadow: false))
                     outlineEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
+                    if isSkinned && configuration.skinnedMeshBoundsMargin > 0 {
+                        outlineEntity.model?.boundsMargin = configuration.skinnedMeshBoundsMargin
+                    }
                     if let skelID = built.skeletonID, let skel = built.skeleton {
                         outlineEntity.components.set(SkeletalPosesComponent(poses: [SkeletalPose(id: skelID, from: skel)]))
                         skinnedBindings.append(VRMSkinnedMeshBinding(
@@ -350,6 +387,7 @@ public extension Entity {
         rootEntity.components.set(VRMSpringBoneComponent(configuration: configuration.springBone))
         rootEntity.components.set(VRMHumanoidPoseComponent())
         rootEntity.components.set(VRMAnimationComponent())
+        rootEntity.components.set(VRMLightingComponent())
         rootEntity.components.set(VRMRuntimeComponent(state: runtimeState))
 
         return rootEntity

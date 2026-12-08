@@ -442,6 +442,11 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             material.clearcoat = CustomMaterial.Clearcoat(scale: mtoon.uvAnimationScrollYSpeedFactor)
             material.clearcoatRoughness = CustomMaterial.ClearcoatRoughness(scale: mtoon.uvAnimationRotationSpeedFactor)
             material.opacityThreshold = mtoon.rimLightingMixFactor
+            VRMMaterialRuntimeUpdater.applyLighting(
+                direction: VRMLightingComponent.defaultLightDirection,
+                color: SIMD3<Float>(1, 1, 1),
+                to: &material
+            )
 
             material.faceCulling = mtoon.doubleSided ? .none : .back
             if mtoon.alphaMode == .blend {
@@ -670,5 +675,41 @@ enum VRMMaterialRuntimeUpdater {
         }
         return material
     }
+
+    #if !os(visionOS) && canImport(Metal)
+    /// Encodes a world-space key light direction (unit vector pointing toward the light) and
+    /// RGB tint into MToon's `CustomMaterial` parameter slots (`anisotropyAngle`, `anisotropyLevel`, `sheen`).
+    static func applyLighting(
+        direction: SIMD3<Float>,
+        color: SIMD3<Float>,
+        to material: inout CustomMaterial
+    ) {
+        let len = simd_length(direction)
+        let dir = len > 1e-5 ? (direction / len) : VRMLightingComponent.defaultLightDirection
+        let az = atan2(dir.z, dir.x)
+        let el = asin(min(max(dir.y, -1.0), 1.0))
+        let normAz = az / (2.0 * Float.pi) + 0.5
+        let normEl = el / Float.pi + 0.5
+        material.anisotropyAngle = CustomMaterial.AnisotropyAngle(scale: normAz)
+        material.anisotropyLevel = CustomMaterial.AnisotropyLevel(scale: normEl)
+        let clampedColor = SIMD4<Float>(
+            min(max(color.x, 0), 2),
+            min(max(color.y, 0), 2),
+            min(max(color.z, 0), 2),
+            1.0
+        )
+        material.sheen = CustomMaterial.SheenColor(tint: VRMDefaultMaterialProvider.colorFromSIMD4(clampedColor))
+    }
+
+    static func applyLighting(
+        direction: SIMD3<Float>,
+        color: SIMD3<Float>,
+        to material: any Material
+    ) -> any Material {
+        guard var custom = material as? CustomMaterial else { return material }
+        applyLighting(direction: direction, color: color, to: &custom)
+        return custom
+    }
+    #endif
 }
 #endif
