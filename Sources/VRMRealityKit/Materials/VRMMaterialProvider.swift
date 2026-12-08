@@ -45,6 +45,7 @@ public final class VRMTextureCache {
     private let reader: GLTFBufferReader
     private var cache: [String: TextureResource] = [:]
     private var solidCache: [SIMD4<UInt8>: TextureResource] = [:]
+    private var greenChannelCache: [Int: (width: Int, height: Int, values: [Float])] = [:]
 
     public init(document: VRMDocument) {
         self.document = document
@@ -301,6 +302,122 @@ public final class VRMTextureCache {
         #endif
     }
 
+    /// Samples and caches the normalized green channel (`0...1`) of a glTF texture for CPU vertex lookups
+    /// (such as MToon `outlineWidthMultiplyTexture`).
+    func greenChannelMap(at gltfTextureIndex: Int?) -> (width: Int, height: Int, values: [Float])? {
+        guard let texIdx = gltfTextureIndex,
+              texIdx >= 0, texIdx < document.gltf.textures.count,
+              let imageIdx = document.gltf.textures[texIdx].source else {
+            return nil
+        }
+        if let existing = greenChannelCache[imageIdx] {
+            return existing
+        }
+        guard let (data, _) = try? reader.readImageData(imageIndex: imageIdx),
+              let cgImage = Self.decodeCGImage(from: data),
+              let rgba = Self.renderRGBA8(cgImage: cgImage, width: cgImage.width, height: cgImage.height) else {
+            return nil
+        }
+        let pixelCount = cgImage.width * cgImage.height
+        var gVals = [Float](repeating: 1.0, count: pixelCount)
+        for i in 0..<pixelCount {
+            gVals[i] = Float(rgba[i * 4 + 1]) / 255.0
+        }
+        let entry = (width: cgImage.width, height: cgImage.height, values: gVals)
+        greenChannelCache[imageIdx] = entry
+        return entry
+    }
+
+    /// Packs MToon `shadingShiftTexture` (G channel * scale, split into positive G and negative R)
+    /// and `uvAnimationMaskTexture` (B channel, default 255) into a single `.raw` RGBA8 texture.
+    func packedAuxTexture(
+        shadingShiftTexIndex: Int?,
+        shadingShiftScale: Float,
+        uvMaskTexIndex: Int?
+    ) -> TextureResource? {
+        let shiftImg: CGImage? = shadingShiftTexIndex.flatMap { texIdx in
+            guard texIdx >= 0, texIdx < document.gltf.textures.count,
+                  let imgIdx = document.gltf.textures[texIdx].source,
+                  let (data, _) = try? reader.readImageData(imageIndex: imgIdx)
+            else { return nil }
+            return Self.decodeCGImage(from: data)
+        }
+        let maskImg: CGImage? = uvMaskTexIndex.flatMap { texIdx in
+            guard texIdx >= 0, texIdx < document.gltf.textures.count,
+                  let imgIdx = document.gltf.textures[texIdx].source,
+                  let (data, _) = try? reader.readImageData(imageIndex: imgIdx)
+            else { return nil }
+            return Self.decodeCGImage(from: data)
+        }
+
+        if shiftImg == nil && maskImg == nil {
+            // R=0, G=0 (no shading shift delta), B=1 (full UV anim mask)
+            return solidColorTexture(rgba: SIMD4<Float>(0, 0, 1, 1), semantic: .raw)
+        }
+
+        let width = max(shiftImg?.width ?? 1, maskImg?.width ?? 1)
+        let height = max(shiftImg?.height ?? 1, maskImg?.height ?? 1)
+        let shiftBytes = shiftImg.flatMap { Self.renderRGBA8(cgImage: $0, width: width, height: height) }
+        let maskBytes = maskImg.flatMap { Self.renderRGBA8(cgImage: $0, width: width, height: height) }
+
+        let pixelCount = width * height
+        var out = [UInt8](repeating: 255, count: pixelCount * 4)
+        for i in 0..<pixelCount {
+            let p = i * 4
+            let signedShift: Float
+            if let shiftBytes {
+                signedShift = (Float(shiftBytes[p + 1]) / 255.0) * shadingShiftScale
+            } else {
+                signedShift = 0.0
+            }
+            let neg = min(max(-signedShift, 0.0), 1.0)
+            let pos = min(max(signedShift, 0.0), 1.0)
+            out[p] = UInt8(neg * 255.0)
+            out[p + 1] = UInt8(pos * 255.0)
+            out[p + 2] = maskBytes?[p + 2] ?? 255
+            out[p + 3] = 255
+        }
+
+        guard let provider = CGDataProvider(data: Data(out) as CFData),
+              let packed = CGImage(
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: width * 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              )
+        else {
+            return solidColorTexture(rgba: SIMD4<Float>(0, 0, 1, 1), semantic: .raw)
+        }
+        return try? TextureResource(image: packed, options: .init(semantic: .raw))
+    }
+
+    private static func renderRGBA8(cgImage: CGImage, width: Int, height: Int) -> [UInt8]? {
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let ok = bytes.withUnsafeMutableBytes { rawBuf -> Bool in
+            guard let ctx = CGContext(
+                data: rawBuf.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                return false
+            }
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        return ok ? bytes : nil
+    }
+
     private static func decodeCGImage(from data: Data) -> CGImage? {
         #if canImport(ImageIO)
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
@@ -424,10 +541,13 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                 texture: rimTex.map { .init($0) }
             )
 
-            // UV mask -> AO slot (bind 1x1 white when unbound)
-            if let uvMaskTex = textures.texture(at: mtoon.uvAnimationMaskTextureIndex, semantic: .raw)
-                ?? textures.solidColorTexture(rgba: SIMD4<Float>(1, 1, 1, 1), semantic: .raw) {
-                material.ambientOcclusion = CustomMaterial.AmbientOcclusion(texture: .init(uvMaskTex))
+            // Packed shadingShiftTexture (G - R) & uvAnimationMaskTexture (B) -> AO slot
+            if let auxTex = textures.packedAuxTexture(
+                shadingShiftTexIndex: mtoon.shadingShiftTextureIndex,
+                shadingShiftScale: mtoon.shadingShiftTextureScale,
+                uvMaskTexIndex: mtoon.uvAnimationMaskTextureIndex
+            ) {
+                material.ambientOcclusion = CustomMaterial.AmbientOcclusion(texture: .init(auxTex))
             }
 
             // Pack remaining MToon 1.0 scalar factors into CustomMaterial parameter slots

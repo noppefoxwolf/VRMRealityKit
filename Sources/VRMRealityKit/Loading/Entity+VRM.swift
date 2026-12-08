@@ -187,6 +187,7 @@ public extension Entity {
                 skinIndex: gltfNode.skin,
                 document: document,
                 builtMaterials: builtMaterials,
+                textures: textureCache,
                 firstPersonHeadNodes: splitHeadNodes
             )
 

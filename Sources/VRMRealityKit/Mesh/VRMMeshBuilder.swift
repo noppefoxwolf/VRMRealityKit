@@ -42,6 +42,7 @@ enum VRMMeshBuilder {
         skinIndex: Int?,
         document: VRMDocument,
         builtMaterials: [VRMBuiltMaterial],
+        textures: VRMTextureCache? = nil,
         firstPersonHeadNodes: Set<Int>? = nil
     ) throws -> VRMBuiltMesh {
         let gltfMesh = document.gltf.meshes[meshIndex]
@@ -273,24 +274,84 @@ enum VRMMeshBuilder {
             let resolvedSurface: any Material = resolvedMatIdx >= 0 ? builtMaterials[resolvedMatIdx].surface : SimpleMaterial()
             let resolvedOrder: Int = resolvedMatIdx >= 0 ? builtMaterials[resolvedMatIdx].renderOrderOffset : 0
             let resolvedOutline: (any Material)? = resolvedMatIdx >= 0 ? builtMaterials[resolvedMatIdx].outline : nil
+            let outlineMaskValues: [Float]? = {
+                guard resolvedOutline != nil,
+                      resolvedMatIdx >= 0,
+                      resolvedMatIdx < document.materials.count,
+                      case .mtoon(let mtoon) = document.materials[resolvedMatIdx],
+                      let maskTexIdx = mtoon.outlineWidthMultiplyTextureIndex,
+                      let uvs,
+                      uvs.count == positions.count,
+                      let gMap = textures?.greenChannelMap(at: maskTexIdx),
+                      gMap.width > 0, gMap.height > 0
+                else {
+                    return nil
+                }
+                var out = [Float](repeating: 1.0, count: positions.count)
+                for v in 0..<positions.count {
+                    // Convert RealityKit bottom-left UV back to glTF top-left image UV
+                    let u = uvs[v].x - floor(uvs[v].x)
+                    let gltfV = (1.0 - uvs[v].y) - floor(1.0 - uvs[v].y)
+                    let px = min(max(Int(u * Float(gMap.width)), 0), gMap.width - 1)
+                    let py = min(max(Int(gltfV * Float(gMap.height)), 0), gMap.height - 1)
+                    out[v] = gMap.values[py * gMap.width + px]
+                }
+                return out
+            }()
 
-            func appendBodyPart(_ bodyPart: MeshResource.Part) {
+            func makeMaskedOutlinePart(from sourcePart: MeshResource.Part, sourceIndices: [UInt32], id: String, materialIndex: Int) -> MeshResource.Part? {
+                var op = sourcePart
+                op.id = id
+                op.materialIndex = materialIndex
+                guard let mask = outlineMaskValues else {
+                    return op
+                }
+                var maskedNormals = normals
+                for v in 0..<maskedNormals.count {
+                    maskedNormals[v] = maskedNormals[v] * mask[v]
+                }
+                op.normals = MeshBuffers.Normals(maskedNormals)
+
+                // Drop triangles completely masked to 0 (e.g., mouth interior & lips) to prevent Z-fighting
+                var keptIndices: [UInt32] = []
+                keptIndices.reserveCapacity(sourceIndices.count)
+                let triCount = sourceIndices.count / 3
+                for t in 0..<triCount {
+                    let i0 = sourceIndices[t * 3]
+                    let i1 = sourceIndices[t * 3 + 1]
+                    let i2 = sourceIndices[t * 3 + 2]
+                    let m0 = Int(i0) < mask.count ? mask[Int(i0)] : 1.0
+                    let m1 = Int(i1) < mask.count ? mask[Int(i1)] : 1.0
+                    let m2 = Int(i2) < mask.count ? mask[Int(i2)] : 1.0
+                    if m0 > 1e-4 || m1 > 1e-4 || m2 > 1e-4 {
+                        keptIndices.append(i0); keptIndices.append(i1); keptIndices.append(i2)
+                    }
+                }
+                guard !keptIndices.isEmpty else { return nil }
+                op.triangleIndices = MeshBuffers.TriangleIndices(keptIndices)
+                return op
+            }
+
+            func appendBodyPart(_ bodyPart: MeshResource.Part, partIndices: [UInt32]) {
                 var p = bodyPart
                 p.materialIndex = surfaceMaterials.count
                 parts.append(p)
                 surfaceMaterials.append(resolvedSurface)
                 materialIndices.append(resolvedMatIdx)
                 renderOrderOffsets.append(resolvedOrder)
-                if let outlineMat = resolvedOutline {
-                    var op = p
-                    op.id = "outline_\(meshIndex)_\(primIndex)"
-                    op.materialIndex = outlineMaterials.count
+                if let outlineMat = resolvedOutline,
+                   let op = makeMaskedOutlinePart(
+                       from: p,
+                       sourceIndices: partIndices,
+                       id: "outline_\(meshIndex)_\(primIndex)",
+                       materialIndex: outlineMaterials.count
+                   ) {
                     outlineParts.append(op)
                     outlineMaterials.append(outlineMat)
                 }
             }
 
-            func appendHeadPart(_ headPart: MeshResource.Part) {
+            func appendHeadPart(_ headPart: MeshResource.Part, partIndices: [UInt32]) {
                 var p = headPart
                 p.id = "head_prim_\(meshIndex)_\(primIndex)"
                 p.materialIndex = headSurfaceMaterials.count
@@ -298,10 +359,13 @@ enum VRMMeshBuilder {
                 headSurfaceMaterials.append(resolvedSurface)
                 headMaterialIndices.append(resolvedMatIdx)
                 headRenderOrderOffsets.append(resolvedOrder)
-                if let outlineMat = resolvedOutline {
-                    var op = p
-                    op.id = "head_outline_\(meshIndex)_\(primIndex)"
-                    op.materialIndex = headOutlineMaterials.count
+                if let outlineMat = resolvedOutline,
+                   let op = makeMaskedOutlinePart(
+                       from: p,
+                       sourceIndices: partIndices,
+                       id: "head_outline_\(meshIndex)_\(primIndex)",
+                       materialIndex: headOutlineMaterials.count
+                   ) {
                     headOutlineParts.append(op)
                     headOutlineMaterials.append(outlineMat)
                 }
@@ -311,15 +375,15 @@ enum VRMMeshBuilder {
                 if !split.bodyIndices.isEmpty {
                     var bodyPart = part
                     bodyPart.triangleIndices = MeshBuffers.TriangleIndices(split.bodyIndices)
-                    appendBodyPart(bodyPart)
+                    appendBodyPart(bodyPart, partIndices: split.bodyIndices)
                 }
                 if !split.headIndices.isEmpty {
                     var headPart = part
                     headPart.triangleIndices = MeshBuffers.TriangleIndices(split.headIndices)
-                    appendHeadPart(headPart)
+                    appendHeadPart(headPart, partIndices: split.headIndices)
                 }
             } else {
-                appendBodyPart(part)
+                appendBodyPart(part, partIndices: indices)
             }
         }
 

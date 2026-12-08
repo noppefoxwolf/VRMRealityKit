@@ -60,7 +60,7 @@ static inline float2 mtoonMatcapUV(float3 worldNormal, float3 viewDir) {
 /// - `emissive_color`: Emissive texture (multiplied by `material_constants().emissive_color()`)
 /// - `specular`: MatCap texture (or 1x1 transparent black when disabled)
 /// - `roughness`: Rim multiply / parametric rim color texture (or 1x1 black when disabled)
-/// - `ambient_occlusion`: UV animation mask texture (`B` channel) & shading shift texture (`G` channel)
+/// - `ambient_occlusion`: packed aux texture (`G - R` = signed `shadingShiftTexture * scale`, `B` = UV animation mask)
 ///
 /// Scalar / vector parameter bindings:
 /// - `custom.value`: `(shadingShiftFactor, shadingToonyFactor, parametricRimFresnelPowerFactor, alphaCutoff)`
@@ -85,10 +85,10 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     float rimFresnelPower = max(customVal.z, 0.0001f);
     float alphaCutoff = customVal.w;
 
-    // Sample UV animation mask (B channel) and shading shift texture (G channel)
+    // Sample packed aux texture: UV animation mask (B) and signed shading shift delta (G - R)
     half4 auxSample = params.textures().ambient_occlusion().sample(texSampler, baseUV);
     float uvAnimMask = float(auxSample.b);
-    float shadingShiftTex = float(auxSample.g);
+    float shadingShiftDelta = float(auxSample.g) - float(auxSample.r);
 
     float scrollX = float(params.material_constants().specular_scale());
     float scrollY = float(params.material_constants().clearcoat_scale());
@@ -121,7 +121,7 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     float ndotl = dot(N, L);
     float giEq = clamp(float(params.material_constants().roughness_scale()), 0.0f, 1.0f);
 
-    float effectiveShift = shadingShift + (shadingShiftTex - 1.0f) * 0.0f;
+    float effectiveShift = shadingShift + shadingShiftDelta;
     float shading = mtoonEvaluateShading(ndotl, effectiveShift, shadingToony);
     float3 directLight = mix(shadeColor, litColor.rgb, shading) * lightColor;
     float3 uniformGI = mix(shadeColor, litColor.rgb, 0.5f);
@@ -163,7 +163,8 @@ void mtoonOutlineGeometryModifier(realitykit::geometry_parameters params) {
     float width = customVal.x;
     float mode = customVal.y;
 
-    float3 normal = normalize(params.geometry().normal());
+    // Normal length encodes per-vertex outlineWidthMultiplyTexture G-channel mask (0..1)
+    float3 normal = params.geometry().normal();
     float extrusion = width;
 
     if (mode > 1.5f) {
