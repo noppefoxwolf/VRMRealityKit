@@ -201,53 +201,41 @@ public extension Entity {
             }
             let isSkinned = built.skeletonID != nil
 
-            func attachRenderMesh(
-                meshResource: MeshResource,
-                materials: [any Material],
-                materialIndices: [Int],
-                renderOrderOffsets: [Int],
-                outlineMeshResource: MeshResource?,
-                outlineMaterials: [any Material],
-                outlineMaterialIndices: [Int],
+            func attachRenderBucket(
+                _ bucket: VRMBuiltMeshBucket,
+                bucketIndex: Int,
                 role: VRMRenderMeshTagComponent.Role,
                 outlineRole: VRMRenderMeshTagComponent.Role,
                 nameSuffix: String,
                 visibility: VRMFirstPersonType
             ) {
-                let modelEntity = ModelEntity(mesh: meshResource, materials: materials)
-                modelEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")\(nameSuffix)"
-                modelEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: role))
+                let modelEntity = ModelEntity(mesh: bucket.meshResource, materials: bucket.materials)
+                let suffix = bucketIndex == 0 ? nameSuffix : "\(nameSuffix)_b\(bucketIndex)"
+                modelEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")\(suffix)"
+                modelEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: role, bucketIndex: bucketIndex))
 
                 if isSkinned && configuration.skinnedMeshBoundsMargin > 0 {
                     modelEntity.model?.boundsMargin = configuration.skinnedMeshBoundsMargin
                 }
 
-                let validMatIndices = materialIndices.filter { $0 >= 0 && $0 < document.materials.count }
-                let isTransparentOverlay = !validMatIndices.isEmpty && validMatIndices.allSatisfy { idx in
-                    switch document.materials[idx] {
-                    case .mtoon(let m):
-                        return m.alphaMode == .blend && !m.transparentWithZWrite
-                    case .pbr(let s), .unlit(let s):
-                        return s.alphaMode == .blend
-                    }
-                }
-                let maxOrder = renderOrderOffsets.max() ?? 0
-                if isTransparentOverlay && maxOrder != 0 {
-                    modelEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
+                let isTransparent = (bucket.key.category != .opaqueOrMask)
+                if isTransparent {
+                    modelEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(bucket.key.renderOrderOffset)))
                 }
                 modelEntity.components.set(DynamicLightShadowComponent(
-                    castsShadow: configuration.castsDynamicShadow && !isTransparentOverlay
+                    castsShadow: configuration.castsDynamicShadow && !isTransparent
                 ))
                 modelEntity.components.set(GroundingShadowComponent(
-                    castsShadow: configuration.castsGroundingShadow && !isTransparentOverlay
+                    castsShadow: configuration.castsGroundingShadow && !isTransparent
                 ))
 
                 materialBindings.append(VRMMaterialSlotBinding(
                     nodeIndex: nodeIdx,
                     role: role,
+                    bucketIndex: bucketIndex,
                     entity: modelEntity,
-                    materialIndices: materialIndices,
-                    baseMaterials: materials
+                    materialIndices: bucket.materialIndices,
+                    baseMaterials: bucket.materials
                 ))
 
                 if let skelID = built.skeletonID, let skel = built.skeleton {
@@ -255,6 +243,7 @@ public extension Entity {
                     skinnedBindings.append(VRMSkinnedMeshBinding(
                         nodeIndex: nodeIdx,
                         role: role,
+                        bucketIndex: bucketIndex,
                         entity: modelEntity,
                         skeletonID: skelID,
                         jointNodeIndices: built.jointNodeIndices,
@@ -264,11 +253,12 @@ public extension Entity {
                 }
 
                 if !built.morphTargetNames.isEmpty {
-                    let mapping = BlendShapeWeightsMapping(meshResource: meshResource)
+                    let mapping = BlendShapeWeightsMapping(meshResource: bucket.meshResource)
                     modelEntity.components.set(BlendShapeWeightsComponent(weightsMapping: mapping))
                     morphBindings.append(VRMMorphMeshBinding(
                         nodeIndex: nodeIdx,
                         role: role,
+                        bucketIndex: bucketIndex,
                         entity: modelEntity,
                         morphTargetNames: built.morphTargetNames,
                         defaultWeights: initialMorphWeights
@@ -276,11 +266,14 @@ public extension Entity {
                 }
 
                 if configuration.isOutlineEnabled,
-                   let outlineMesh = outlineMeshResource,
-                   !outlineMaterials.isEmpty {
-                    let outlineEntity = ModelEntity(mesh: outlineMesh, materials: outlineMaterials)
-                    outlineEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")\(nameSuffix)_outline"
-                    outlineEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: outlineRole))
+                   let outlineMesh = bucket.outlineMeshResource,
+                   !bucket.outlineMaterials.isEmpty {
+                    let outlineEntity = ModelEntity(mesh: outlineMesh, materials: bucket.outlineMaterials)
+                    outlineEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")\(suffix)_outline"
+                    outlineEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: outlineRole, bucketIndex: bucketIndex))
+                    if isTransparent {
+                        outlineEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(bucket.key.renderOrderOffset)))
+                    }
                     outlineEntity.components.set(DynamicLightShadowComponent(castsShadow: false))
                     outlineEntity.components.set(GroundingShadowComponent(castsShadow: false))
                     if isSkinned && configuration.skinnedMeshBoundsMargin > 0 {
@@ -291,6 +284,7 @@ public extension Entity {
                         skinnedBindings.append(VRMSkinnedMeshBinding(
                             nodeIndex: nodeIdx,
                             role: outlineRole,
+                            bucketIndex: bucketIndex,
                             entity: outlineEntity,
                             skeletonID: skelID,
                             jointNodeIndices: built.jointNodeIndices,
@@ -304,6 +298,7 @@ public extension Entity {
                         morphBindings.append(VRMMorphMeshBinding(
                             nodeIndex: nodeIdx,
                             role: outlineRole,
+                            bucketIndex: bucketIndex,
                             entity: outlineEntity,
                             morphTargetNames: built.morphTargetNames,
                             defaultWeights: initialMorphWeights
@@ -312,9 +307,10 @@ public extension Entity {
                     materialBindings.append(VRMMaterialSlotBinding(
                         nodeIndex: nodeIdx,
                         role: outlineRole,
+                        bucketIndex: bucketIndex,
                         entity: outlineEntity,
-                        materialIndices: outlineMaterialIndices,
-                        baseMaterials: outlineMaterials
+                        materialIndices: bucket.outlineMaterialIndices,
+                        baseMaterials: bucket.outlineMaterials
                     ))
                     modelEntity.addChild(outlineEntity)
                 }
@@ -330,16 +326,17 @@ public extension Entity {
                 firstPersonBindings.append(VRMFirstPersonBinding(
                     nodeIndex: nodeIdx,
                     role: role,
+                    bucketIndex: bucketIndex,
                     entity: modelEntity,
                     visibility: visibility
                 ))
             }
 
-            if let primaryMesh = built.meshResource {
+            if !built.bodyBuckets.isEmpty {
                 let primaryVisibility: VRMFirstPersonType
                 if effectiveFirstPerson == .auto {
                     if isSkinned {
-                        // Head triangles (if any) were split into built.headMeshResource
+                        // Head triangles (if any) were split into built.headBuckets
                         primaryVisibility = .both
                     } else {
                         primaryVisibility = headDescendantNodes.contains(nodeIdx) ? .thirdPersonOnly : .both
@@ -348,30 +345,22 @@ public extension Entity {
                     primaryVisibility = effectiveFirstPerson
                 }
 
-                attachRenderMesh(
-                    meshResource: primaryMesh,
-                    materials: built.materials,
-                    materialIndices: built.materialIndices,
-                    renderOrderOffsets: built.renderOrderOffsets,
-                    outlineMeshResource: built.outlineMeshResource,
-                    outlineMaterials: built.outlineMaterials,
-                    outlineMaterialIndices: built.outlineMaterialIndices,
-                    role: .primary,
-                    outlineRole: .primaryOutline,
-                    nameSuffix: isSkinned ? "_skinned" : "_mesh",
-                    visibility: primaryVisibility
-                )
+                for (bucketIdx, bucket) in built.bodyBuckets.enumerated() {
+                    attachRenderBucket(
+                        bucket,
+                        bucketIndex: bucketIdx,
+                        role: .primary,
+                        outlineRole: .primaryOutline,
+                        nameSuffix: isSkinned ? "_skinned" : "_mesh",
+                        visibility: primaryVisibility
+                    )
+                }
             }
 
-            if let headMesh = built.headMeshResource {
-                attachRenderMesh(
-                    meshResource: headMesh,
-                    materials: built.headMaterials,
-                    materialIndices: built.headMaterialIndices,
-                    renderOrderOffsets: built.headRenderOrderOffsets,
-                    outlineMeshResource: built.headOutlineMeshResource,
-                    outlineMaterials: built.headOutlineMaterials,
-                    outlineMaterialIndices: built.headOutlineMaterialIndices,
+            for (bucketIdx, bucket) in built.headBuckets.enumerated() {
+                attachRenderBucket(
+                    bucket,
+                    bucketIndex: bucketIdx,
                     role: .firstPersonHead,
                     outlineRole: .firstPersonHeadOutline,
                     nameSuffix: "_head",

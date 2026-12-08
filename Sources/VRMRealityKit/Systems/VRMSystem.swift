@@ -21,6 +21,13 @@ struct VRMRenderMeshTagComponent: Component, Sendable, Hashable {
 
     let nodeIndex: Int
     let role: Role
+    let bucketIndex: Int
+
+    init(nodeIndex: Int, role: Role, bucketIndex: Int = 0) {
+        self.nodeIndex = nodeIndex
+        self.role = role
+        self.bucketIndex = bucketIndex
+    }
 }
 
 /// Internal binding between a skinned `ModelEntity` and its skeleton joint node indices.
@@ -28,6 +35,7 @@ struct VRMRenderMeshTagComponent: Component, Sendable, Hashable {
 struct VRMSkinnedMeshBinding {
     let nodeIndex: Int
     let role: VRMRenderMeshTagComponent.Role
+    let bucketIndex: Int
     let entity: ModelEntity
     let skeletonID: String
     let jointNodeIndices: [Int]
@@ -40,6 +48,7 @@ struct VRMSkinnedMeshBinding {
 struct VRMMorphMeshBinding {
     let nodeIndex: Int
     let role: VRMRenderMeshTagComponent.Role
+    let bucketIndex: Int
     let entity: ModelEntity
     let morphTargetNames: [String]
     let defaultWeights: [Float]
@@ -56,6 +65,7 @@ struct VRMResolvedLighting: Equatable, Sendable {
 struct VRMMaterialSlotBinding {
     let nodeIndex: Int
     let role: VRMRenderMeshTagComponent.Role
+    let bucketIndex: Int
     let entity: ModelEntity
     let materialIndices: [Int]
     var baseMaterials: [any Material]
@@ -66,6 +76,7 @@ struct VRMMaterialSlotBinding {
 struct VRMFirstPersonBinding {
     let nodeIndex: Int
     let role: VRMRenderMeshTagComponent.Role
+    let bucketIndex: Int
     let entity: ModelEntity
     let visibility: VRMFirstPersonType
 }
@@ -163,11 +174,12 @@ final class VRMRuntimeState {
         }
 
         let reboundSkinned: [VRMSkinnedMeshBinding] = skinnedBindings.compactMap { b in
-            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role)
+            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role, bucketIndex: b.bucketIndex)
             guard let target = clonedRenderMeshes[key] else { return nil }
             return VRMSkinnedMeshBinding(
                 nodeIndex: b.nodeIndex,
                 role: b.role,
+                bucketIndex: b.bucketIndex,
                 entity: target,
                 skeletonID: b.skeletonID,
                 jointNodeIndices: b.jointNodeIndices,
@@ -176,33 +188,36 @@ final class VRMRuntimeState {
             )
         }
         let reboundMorph: [VRMMorphMeshBinding] = morphBindings.compactMap { b in
-            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role)
+            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role, bucketIndex: b.bucketIndex)
             guard let target = clonedRenderMeshes[key] else { return nil }
             return VRMMorphMeshBinding(
                 nodeIndex: b.nodeIndex,
                 role: b.role,
+                bucketIndex: b.bucketIndex,
                 entity: target,
                 morphTargetNames: b.morphTargetNames,
                 defaultWeights: b.defaultWeights
             )
         }
         let reboundMaterial: [VRMMaterialSlotBinding] = materialBindings.compactMap { b in
-            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role)
+            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role, bucketIndex: b.bucketIndex)
             guard let target = clonedRenderMeshes[key] else { return nil }
             return VRMMaterialSlotBinding(
                 nodeIndex: b.nodeIndex,
                 role: b.role,
+                bucketIndex: b.bucketIndex,
                 entity: target,
                 materialIndices: b.materialIndices,
                 baseMaterials: b.baseMaterials
             )
         }
         let reboundFirstPerson: [VRMFirstPersonBinding] = firstPersonBindings.compactMap { b in
-            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role)
+            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role, bucketIndex: b.bucketIndex)
             guard let target = clonedRenderMeshes[key] else { return nil }
             return VRMFirstPersonBinding(
                 nodeIndex: b.nodeIndex,
                 role: b.role,
+                bucketIndex: b.bucketIndex,
                 entity: target,
                 visibility: b.visibility
             )
