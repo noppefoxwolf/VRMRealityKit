@@ -226,4 +226,55 @@ struct VRIKSolverTests {
         #expect(mixamoMatch[.rightLowerLeg] == 10)
         #expect(mixamoMatch[.rightFoot] == 11)
     }
+
+    @Test func headYawDeadzoneKeepsTorsoStillForSmallGlances() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+
+        // 15 deg glance (within default 25 deg cervical deadzone) -> bodyYaw stays 0
+        let smallGlance = VRIKTargets(
+            head: VRIKTarget(
+                position: SIMD3<Float>(0, 1.55, 0),
+                rotation: VRIKQuaternion(eulerYXZ: 0.26, pitch: 0, roll: 0)
+            )
+        )
+        solver.solve(pose: &pose, targets: smallGlance, deltaTime: 1.0 / 60.0)
+        #expect(abs(solver.bodyYaw) < 1e-4)
+
+        // 60 deg turn (exceeds 25 deg deadzone) -> torso begins turning toward target
+        let largeTurn = VRIKTargets(
+            head: VRIKTarget(
+                position: SIMD3<Float>(0, 1.55, 0),
+                rotation: VRIKQuaternion(eulerYXZ: 1.05, pitch: 0, roll: 0)
+            )
+        )
+        for _ in 0..<10 {
+            solver.solve(pose: &pose, targets: largeTurn, deltaTime: 1.0 / 60.0)
+        }
+        #expect(solver.bodyYaw > 0.25)
+    }
+
+    @Test func scapulohumeralSettingPhaseKeepsShoulderNeutralBelow30Degrees() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+
+        // Hand target ~12 deg from rest arm line (inside 30 deg setting phase) -> shoulder remains neutral
+        let mildTarget = VRIKTargets(
+            head: VRIKTarget(position: SIMD3<Float>(0, 1.55, 0)),
+            leftHand: VRIKTarget(position: SIMD3<Float>(0.65, 1.48, 0.08))
+        )
+        solver.solve(pose: &pose, targets: mildTarget, deltaTime: 1.0 / 60.0)
+        let shoulderMild = pose.localTransforms[pose.nodeIndex(for: .leftShoulder)!].rotation
+        #expect(shoulderMild.angle < 1e-4)
+
+        // Overhead reach (>60 deg from rest arm line) -> shoulder elevates within physiological clamp
+        let overheadTarget = VRIKTargets(
+            head: VRIKTarget(position: SIMD3<Float>(0, 1.55, 0)),
+            leftHand: VRIKTarget(position: SIMD3<Float>(0.20, 1.95, 0.15))
+        )
+        solver.solve(pose: &pose, targets: overheadTarget, deltaTime: 1.0 / 60.0)
+        let shoulderOverhead = pose.localTransforms[pose.nodeIndex(for: .leftShoulder)!].rotation
+        #expect(shoulderOverhead.angle > 0.05)
+        #expect(shoulderOverhead.angle <= solver.configuration.maxShoulderAngle + 1e-3)
+    }
 }
