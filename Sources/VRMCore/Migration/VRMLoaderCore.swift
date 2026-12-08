@@ -223,8 +223,9 @@ public enum VRMLoaderCore {
         default: migratedPermission = "onlyAuthor"
         }
 
+        // Per UniVRM MigrationVrmMeta: map VRM 0.x Allow -> "personalProfit" to avoid loosening license terms.
         let migratedCommercial: String = (m0?.commercialUssageName == "Allow")
-            ? "corporation"
+            ? "personalProfit"
             : "personalNonProfit"
 
         let (migratedCredit, migratedRedistribution, migratedModification): (String, Bool, String)
@@ -247,9 +248,18 @@ public enum VRMLoaderCore {
             migratedModification = "prohibited"
         }
 
-        let nonEmptyOtherLicense = [m0?.otherLicenseUrl, m0?.otherPermissionUrl]
-            .compactMap { $0 }
-            .first(where: { !$0.isEmpty })
+        let licUrl = (m0?.otherLicenseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let permUrl = (m0?.otherPermissionUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let nonEmptyOtherLicense: String?
+        if !licUrl.isEmpty && !permUrl.isEmpty && licUrl != permUrl {
+            nonEmptyOtherLicense = "'\(licUrl)', '\(permUrl)'"
+        } else if !licUrl.isEmpty {
+            nonEmptyOtherLicense = licUrl
+        } else if !permUrl.isEmpty {
+            nonEmptyOtherLicense = permUrl
+        } else {
+            nonEmptyOtherLicense = nil
+        }
 
         return VRMMeta(
             name: m0?.title ?? "Untitled VRM",
@@ -609,7 +619,7 @@ public enum VRMLoaderCore {
         // 2. Humanoid migration
         var boneMap: [VRMHumanoidBone: Int] = [:]
         for hb in vrm0.humanoid?.humanBones ?? [] {
-            if let bone = VRMHumanoidBone(vrm0Name: hb.bone) {
+            if hb.node >= 0, hb.node < gltf.nodes.count, let bone = VRMHumanoidBone(vrm0Name: hb.bone) {
                 boneMap[bone] = hb.node
             }
         }
@@ -626,7 +636,7 @@ public enum VRMLoaderCore {
         // Build materialName -> materialIndex lookup
         var materialNameToIndex: [String: Int] = [:]
         for (idx, mat) in gltf.materials.enumerated() {
-            if let name = mat.name {
+            if let name = mat.name, materialNameToIndex[name] == nil {
                 materialNameToIndex[name] = idx
             }
         }
@@ -645,18 +655,38 @@ public enum VRMLoaderCore {
 
             var colorBinds: [VRMMaterialColorBind] = []
             var uvBinds: [VRMTextureTransformBind] = []
+            var seenUVMaterials = Set<Int>()
             for mv in group.materialValues {
                 guard let matIdx = materialNameToIndex[mv.materialName] else { continue }
                 if mv.propertyName == "_MainTex_ST" && mv.targetValue.count >= 4 {
-                    let scaleX = mv.targetValue[0]
-                    let scaleY = mv.targetValue[1]
-                    let offsetX = mv.targetValue[2]
-                    let offsetY = 1.0 - mv.targetValue[3] - scaleY
-                    uvBinds.append(VRMTextureTransformBind(
-                        material: matIdx,
-                        scale: SIMD2<Float>(scaleX, scaleY),
-                        offset: SIMD2<Float>(offsetX, offsetY)
-                    ))
+                    if seenUVMaterials.insert(matIdx).inserted {
+                        let scaleX = mv.targetValue[0]
+                        let scaleY = mv.targetValue[1]
+                        let offsetX = mv.targetValue[2]
+                        let offsetY = 1.0 - mv.targetValue[3] - scaleY
+                        uvBinds.append(VRMTextureTransformBind(
+                            material: matIdx,
+                            scale: SIMD2<Float>(scaleX, scaleY),
+                            offset: SIMD2<Float>(offsetX, offsetY)
+                        ))
+                    }
+                } else if mv.propertyName == "_MainTex_ST_S" && mv.targetValue.count >= 4 {
+                    if seenUVMaterials.insert(matIdx).inserted {
+                        uvBinds.append(VRMTextureTransformBind(
+                            material: matIdx,
+                            scale: SIMD2<Float>(mv.targetValue[0], 1.0),
+                            offset: SIMD2<Float>(mv.targetValue[2], 0.0)
+                        ))
+                    }
+                } else if mv.propertyName == "_MainTex_ST_T" && mv.targetValue.count >= 4 {
+                    if seenUVMaterials.insert(matIdx).inserted {
+                        let scaleY = mv.targetValue[1]
+                        uvBinds.append(VRMTextureTransformBind(
+                            material: matIdx,
+                            scale: SIMD2<Float>(1.0, scaleY),
+                            offset: SIMD2<Float>(0.0, 1.0 - mv.targetValue[3] - scaleY)
+                        ))
+                    }
                 } else if let colorType = mapVRM0MaterialPropertyColorType(mv.propertyName) {
                     colorBinds.append(VRMMaterialColorBind(
                         material: matIdx,
@@ -666,18 +696,20 @@ public enum VRMLoaderCore {
                 }
             }
 
-            expressions[key] = VRMExpression(
-                morphTargetBinds: morphBinds,
-                materialColorBinds: colorBinds,
-                textureTransformBinds: uvBinds,
-                isBinary: group.isBinary ?? false
-            )
+            if expressions[key] == nil {
+                expressions[key] = VRMExpression(
+                    morphTargetBinds: morphBinds,
+                    materialColorBinds: colorBinds,
+                    textureTransformBinds: uvBinds,
+                    isBinary: group.isBinary ?? false
+                )
+            }
         }
 
         // 4. FirstPerson & LookAt migration (applying VRM 0 -> 1 coordinate conversion on offset)
         let fp0 = vrm0.firstPerson
         let offset0 = fp0?.firstPersonBoneOffset?.simd ?? SIMD3<Float>(0, 0.06, 0)
-        var lookAtOffset1 = VRMCoordinateConverter.convertVRM0PositionToVRM1(offset0)
+        var lookAtOffset1 = VRMCoordinateConverter.convertVRM0JSONVector3ToVRM1(offset0)
         if let fpBone = fp0?.firstPersonBone,
            let headIdx = humanoid.nodeIndex(for: .head),
            fpBone != headIdx,
@@ -752,27 +784,40 @@ public enum VRMLoaderCore {
     }
 
     private static func mapVRM0PresetKey(presetName: String?, fallbackName: String?) -> VRMExpressionKey {
-        switch (presetName ?? "").lowercased() {
-        case "joy": return .preset(.happy)
-        case "angry": return .preset(.angry)
-        case "sorrow": return .preset(.sad)
-        case "fun": return .preset(.relaxed)
-        case "a": return .preset(.aa)
-        case "i": return .preset(.ih)
-        case "u": return .preset(.ou)
-        case "e": return .preset(.ee)
-        case "o": return .preset(.oh)
-        case "blink": return .preset(.blink)
-        case "blink_l": return .preset(.blinkLeft)
-        case "blink_r": return .preset(.blinkRight)
-        case "lookup": return .preset(.lookUp)
-        case "lookdown": return .preset(.lookDown)
-        case "lookleft": return .preset(.lookLeft)
-        case "lookright": return .preset(.lookRight)
-        case "neutral": return .preset(.neutral)
-        default:
-            return .custom(fallbackName ?? presetName ?? "unknown")
+        func matchPreset(_ raw: String) -> VRMExpressionPreset? {
+            switch raw.lowercased() {
+            case "joy": return .happy
+            case "angry": return .angry
+            case "sorrow": return .sad
+            case "fun": return .relaxed
+            case "surprised": return .surprised
+            case "a": return .aa
+            case "i": return .ih
+            case "u": return .ou
+            case "e": return .ee
+            case "o": return .oh
+            case "blink": return .blink
+            case "blink_l": return .blinkLeft
+            case "blink_r": return .blinkRight
+            case "lookup": return .lookUp
+            case "lookdown": return .lookDown
+            case "lookleft": return .lookLeft
+            case "lookright": return .lookRight
+            case "neutral": return .neutral
+            default: return nil
+            }
         }
+        let rawPreset = (presetName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawPreset.isEmpty && rawPreset.lowercased() != "unknown",
+           let preset = matchPreset(rawPreset) {
+            return .preset(preset)
+        }
+        if let fallback = fallbackName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !fallback.isEmpty,
+           let preset = matchPreset(fallback) {
+            return .preset(preset)
+        }
+        return .custom(fallbackName ?? presetName ?? "unknown")
     }
 
     private static func mapVRM0MaterialPropertyColorType(_ propertyName: String) -> VRMMaterialColorType? {
@@ -787,10 +832,10 @@ public enum VRMLoaderCore {
     }
 
     private static func mapVRM0FirstPersonFlag(_ flag: String) -> VRMFirstPersonType {
-        switch flag {
-        case "FirstPersonOnly": return .firstPersonOnly
-        case "ThirdPersonOnly": return .thirdPersonOnly
-        case "Both": return .both
+        switch flag.lowercased() {
+        case "firstpersononly": return .firstPersonOnly
+        case "thirdpersononly": return .thirdPersonOnly
+        case "both": return .both
         default: return .auto
         }
     }
@@ -805,22 +850,24 @@ public enum VRMLoaderCore {
 
         for cg in sec.colliderGroups {
             var indices: [Int] = []
-            for c in cg.colliders {
-                let offset0 = c.offset?.simd ?? .zero
-                let offset1 = VRMCoordinateConverter.convertVRM0PositionToVRM1(offset0)
-                let idx = colliders.count
-                colliders.append(VRMSpringBoneCollider(
-                    node: cg.node,
-                    shape: .sphere(offset: offset1, radius: c.radius ?? 0)
-                ))
-                indices.append(idx)
+            if let nodeIdx = cg.node, nodeIdx >= 0, nodeIdx < gltf.nodes.count {
+                for c in cg.colliders {
+                    let offset0 = c.offset?.simd ?? .zero
+                    let offset1 = VRMCoordinateConverter.convertVRM0JSONVector3ToVRM1(offset0)
+                    let idx = colliders.count
+                    colliders.append(VRMSpringBoneCollider(
+                        node: nodeIdx,
+                        shape: .sphere(offset: offset1, radius: c.radius ?? 0)
+                    ))
+                    indices.append(idx)
+                }
             }
             colliderGroups.append(VRMSpringBoneColliderGroup(colliders: indices))
         }
 
         var springs: [VRMSpringBoneSpring] = []
         for bg in sec.boneGroups {
-            let gravityDir1 = VRMCoordinateConverter.convertVRM0VectorToVRM1(
+            let gravityDir1 = VRMCoordinateConverter.convertVRM0JSONVector3ToVRM1(
                 bg.gravityDir?.simd ?? SIMD3<Float>(0, -1, 0)
             )
             let centerNode: Int? = (bg.center ?? -1) >= 0 ? bg.center : nil
@@ -842,7 +889,8 @@ public enum VRMLoaderCore {
                             name: bg.comment,
                             joints: joints,
                             colliderGroups: bg.colliderGroups,
-                            center: centerNode
+                            center: centerNode,
+                            hasVirtualTail: true
                         ))
                     }
                 }

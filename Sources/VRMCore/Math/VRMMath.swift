@@ -422,6 +422,14 @@ public enum VRMCoordinateConverter {
         SIMD3<Float>(-v.x, v.y, -v.z)
     }
 
+    /// Converts Unity left-handed `+Z` forward `Vector3` fields stored in VRM 0.x JSON extensions
+    /// (`firstPersonBoneOffset`, SpringBone `collider.offset`, `gravityDir`) into VRM 1.0 right-handed
+    /// `+Z` forward space by negating X only (`(-x, y, +z)`), matching UniVRM `MigrationVector3`.
+    @inlinable
+    public static func convertVRM0JSONVector3ToVRM1(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3<Float>(-v.x, v.y, v.z)
+    }
+
     @inlinable
     public static func convertVRM0TangentToVRM1(_ t: SIMD4<Float>) -> SIMD4<Float> {
         SIMD4<Float>(-t.x, t.y, -t.z, t.w)

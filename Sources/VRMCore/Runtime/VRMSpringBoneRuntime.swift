@@ -329,7 +329,7 @@ public struct VRMSpringBoneRuntime: Sendable {
             var jointStates: [JointState] = []
             let count = spring.joints.count
             // Each joint i drives the bone segment from joints[i] -> joints[i+1]
-            let activeJointCount = max(count - 1, 1)
+            let activeJointCount = spring.hasVirtualTail ? count : max(count - 1, 1)
             for i in 0..<activeJointCount {
                 let joint = spring.joints[i]
                 let nodeIdx = joint.node

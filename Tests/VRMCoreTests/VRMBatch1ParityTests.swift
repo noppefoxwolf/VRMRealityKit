@@ -109,7 +109,7 @@ struct VRMBatch1ParityTests {
         #expect(doc.meta.licenseURL == "https://vrm.dev/licenses/1.0/")
         #expect(doc.meta.otherLicenseUrl == "https://example.com/custom")
         #expect(doc.meta.avatarPermission == "everyone")
-        #expect(doc.meta.commercialUsage == "corporation")
+        #expect(doc.meta.commercialUsage == "personalProfit")
         #expect(doc.meta.creditNotation == "unnecessary")
         #expect(doc.meta.allowRedistribution == true)
         #expect(doc.meta.modification == "allowModificationRedistribution")

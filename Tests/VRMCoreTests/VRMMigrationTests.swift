@@ -162,8 +162,8 @@ struct VRMMigrationTests {
         #expect(doc.expressions[.preset(.aa)] != nil)
         #expect(doc.expressions[.preset(.blinkLeft)]?.isBinary == true)
 
-        // FirstPerson & LookAt: Z offset inverted for VRM 0 -> 1 coordinate conversion
-        #expect(abs(doc.lookAt.offsetFromHeadBone.z - (-0.05)) < 1e-5)
+        // FirstPerson & LookAt: Unity Vector3 JSON converts via (-x, y, +z) per UniVRM MigrationVector3
+        #expect(abs(doc.lookAt.offsetFromHeadBone.z - 0.05) < 1e-5)
         #expect(doc.firstPerson.meshAnnotations.first?.node == 4)
         #expect(doc.firstPerson.meshAnnotations.first?.type == .thirdPersonOnly)
 
@@ -171,9 +171,10 @@ struct VRMMigrationTests {
         #expect(doc.springBone.springs.count == 1)
         #expect(doc.springBone.springs[0].joints.map(\.node) == [2, 3])
         #expect(abs(doc.springBone.springs[0].joints[0].gravityDir.x - (-0.1)) < 1e-5)
-        #expect(abs(doc.springBone.springs[0].joints[0].gravityDir.z - (-0.2)) < 1e-5)
+        #expect(abs(doc.springBone.springs[0].joints[0].gravityDir.z - 0.2) < 1e-5)
+        #expect(doc.springBone.springs[0].hasVirtualTail == true)
         if case .sphere(let offset, let radius) = doc.springBone.colliders.first?.shape {
-            #expect(abs(offset.z - (-0.03)) < 1e-5)
+            #expect(abs(offset.z - 0.03) < 1e-5)
             #expect(abs(radius - 0.09) < 1e-5)
         } else {
             Issue.record("Expected sphere collider")

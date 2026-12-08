@@ -440,17 +440,21 @@ public struct VRMSpringBoneSpring: Sendable, Equatable {
     public let joints: [VRMSpringBoneJoint]
     public let colliderGroups: [Int]
     public let center: Int?
+    /// When `true` (migrated VRM 0.x chains), the final leaf joint is simulated with a 7cm virtual tail per UniVRM.
+    public let hasVirtualTail: Bool
 
     public init(
         name: String? = nil,
         joints: [VRMSpringBoneJoint],
         colliderGroups: [Int] = [],
-        center: Int? = nil
+        center: Int? = nil,
+        hasVirtualTail: Bool = false
     ) {
         self.name = name
         self.joints = joints
         self.colliderGroups = colliderGroups
         self.center = center
+        self.hasVirtualTail = hasVirtualTail
     }
 }
 

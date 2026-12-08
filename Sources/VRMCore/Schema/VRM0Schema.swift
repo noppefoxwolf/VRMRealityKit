@@ -191,12 +191,12 @@ public struct VRM0SpringBoneGroup: Sendable, Equatable, Codable {
 }
 
 public struct VRM0ColliderGroup: Sendable, Equatable, Codable {
-    public let node: Int
+    public let node: Int?
     public let colliders: [VRM0Collider]
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        node = try c.decode(Int.self, forKey: .node)
+        node = try c.decodeIfPresent(Int.self, forKey: .node)
         colliders = try c.decodeIfPresent([VRM0Collider].self, forKey: .colliders) ?? []
     }
 }
