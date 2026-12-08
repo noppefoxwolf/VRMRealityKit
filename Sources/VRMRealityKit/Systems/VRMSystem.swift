@@ -130,6 +130,11 @@ final class VRMRuntimeState {
     var animationPlayer = VRMAnimationPlayer()
 
     let nodeEntities: [Int: Entity]
+    private let nodeEntityPairs: [(nodeIndex: Int, entity: Entity)]
+    private let externalReadableNodePairs: [(nodeIndex: Int, entity: Entity)]
+    private let humanoidReadableNodePairs: [(nodeIndex: Int, entity: Entity)]
+    private var externalTransformBuffer: [(nodeIndex: Int, transform: VRMTransform)] = []
+    private var lastSyncedLocalTransforms: [VRMTransform?]
     private let skinnedBindings: [VRMSkinnedMeshBinding]
     private let morphBindings: [VRMMorphMeshBinding]
     private var materialBindings: [VRMMaterialSlotBinding]
@@ -167,6 +172,18 @@ final class VRMRuntimeState {
         self.pipeline = pipeline
         self.textures = textures
         self.nodeEntities = nodeEntities
+        let sortedPairs = nodeEntities
+            .map { (nodeIndex: $0.key, entity: $0.value) }
+            .sorted { $0.nodeIndex < $1.nodeIndex }
+        self.nodeEntityPairs = sortedPairs
+        let protected = pipeline.protectedRuntimeNodes
+        self.externalReadableNodePairs = sortedPairs.filter { !protected.contains($0.nodeIndex) }
+        let humanoidNodeSet = Set(document.humanoid.humanBones.values)
+        self.humanoidReadableNodePairs = sortedPairs.filter {
+            humanoidNodeSet.contains($0.nodeIndex) && !protected.contains($0.nodeIndex)
+        }
+        self.externalTransformBuffer.reserveCapacity(self.externalReadableNodePairs.count)
+        self.lastSyncedLocalTransforms = [VRMTransform?](repeating: nil, count: pipeline.nodeGraph.nodeCount)
         self.skinnedBindings = skinnedBindings
         self.morphBindings = morphBindings
         self.materialBindings = materialBindings
@@ -352,25 +369,57 @@ final class VRMRuntimeState {
             animationPlayer.update(deltaTime: deltaTime, applyingTo: &pipeline)
         }
 
-        // 7. Optionally read external RealityKit bone Entity.transform edits before advancing the pipeline
-        let externalTransforms: [Int: VRMTransform]?
-        if entity.components[VRMHumanoidPoseComponent.self]?.readsExternalBoneTransforms == true {
-            var captured: [Int: VRMTransform] = [:]
-            captured.reserveCapacity(nodeEntities.count)
-            for (nodeIdx, nodeEntity) in nodeEntities {
-                let t = nodeEntity.transform
-                captured[nodeIdx] = VRMTransform(
-                    translation: t.translation,
-                    rotation: VRMQuaternion(t.rotation).normalized,
-                    scale: t.scale
-                )
+        // 7. Optionally read external RealityKit bone Entity.transform edits into a reused buffer
+        let frame: VRMFrameResult
+        if let pose = entity.components[VRMHumanoidPoseComponent.self], pose.readsExternalBoneTransforms {
+            externalTransformBuffer.removeAll(keepingCapacity: true)
+            switch pose.externalBoneReadScope {
+            case .all:
+                for (nodeIdx, nodeEntity) in externalReadableNodePairs {
+                    let t = nodeEntity.transform
+                    let captured = VRMTransform(
+                        translation: t.translation,
+                        rotation: VRMQuaternion(t.rotation).normalized,
+                        scale: t.scale
+                    )
+                    externalTransformBuffer.append((nodeIdx, captured))
+                    if nodeIdx < lastSyncedLocalTransforms.count {
+                        lastSyncedLocalTransforms[nodeIdx] = captured
+                    }
+                }
+            case .humanoidOnly:
+                for (nodeIdx, nodeEntity) in humanoidReadableNodePairs {
+                    let t = nodeEntity.transform
+                    let captured = VRMTransform(
+                        translation: t.translation,
+                        rotation: VRMQuaternion(t.rotation).normalized,
+                        scale: t.scale
+                    )
+                    externalTransformBuffer.append((nodeIdx, captured))
+                    if nodeIdx < lastSyncedLocalTransforms.count {
+                        lastSyncedLocalTransforms[nodeIdx] = captured
+                    }
+                }
+            case .nodes(let customNodes):
+                let protected = pipeline.protectedRuntimeNodes
+                for nodeIdx in customNodes where !protected.contains(nodeIdx) {
+                    guard let nodeEntity = nodeEntities[nodeIdx] else { continue }
+                    let t = nodeEntity.transform
+                    let captured = VRMTransform(
+                        translation: t.translation,
+                        rotation: VRMQuaternion(t.rotation).normalized,
+                        scale: t.scale
+                    )
+                    externalTransformBuffer.append((nodeIdx, captured))
+                    if nodeIdx < lastSyncedLocalTransforms.count {
+                        lastSyncedLocalTransforms[nodeIdx] = captured
+                    }
+                }
             }
-            externalTransforms = captured
+            frame = pipeline.update(deltaTime: deltaTime, externalLocalTransforms: externalTransformBuffer)
         } else {
-            externalTransforms = nil
+            frame = pipeline.update(deltaTime: deltaTime)
         }
-
-        let frame = pipeline.update(deltaTime: deltaTime, externalLocalTransforms: externalTransforms)
         syncNodeTransforms()
         syncSkinnedPoses()
         syncMorphTargets(frame.expressionEvaluation.morphWeights)
@@ -394,15 +443,42 @@ final class VRMRuntimeState {
     }
 
     private func syncNodeTransforms() {
-        for (nodeIdx, entity) in nodeEntities {
-            guard nodeIdx < pipeline.nodeGraph.nodeCount else { continue }
-            let local = pipeline.nodeGraph.localTransforms[nodeIdx]
+        let locals = pipeline.nodeGraph.localTransforms
+        let count = locals.count
+        for (nodeIdx, entity) in nodeEntityPairs {
+            guard nodeIdx < count else { continue }
+            let local = locals[nodeIdx]
+            if nodeIdx < lastSyncedLocalTransforms.count,
+               let previous = lastSyncedLocalTransforms[nodeIdx],
+               Self.transformsApproximatelyEqual(previous, local) {
+                continue
+            }
             entity.transform = Transform(
                 scale: local.scale,
                 rotation: local.rotation.simdQuat,
                 translation: local.translation
             )
+            if nodeIdx < lastSyncedLocalTransforms.count {
+                lastSyncedLocalTransforms[nodeIdx] = local
+            }
         }
+    }
+
+    private static func transformsApproximatelyEqual(_ a: VRMTransform, _ b: VRMTransform) -> Bool {
+        let eps: Float = 1e-6
+        let dt = a.translation - b.translation
+        if simd_dot(dt, dt) > eps * eps { return false }
+        let ds = a.scale - b.scale
+        if simd_dot(ds, ds) > eps * eps { return false }
+        let qDot = a.rotation.x * b.rotation.x +
+            a.rotation.y * b.rotation.y +
+            a.rotation.z * b.rotation.z +
+            a.rotation.w * b.rotation.w
+        let sign: Float = qDot < 0 ? -1.0 : 1.0
+        return abs(a.rotation.x - b.rotation.x * sign) <= eps &&
+            abs(a.rotation.y - b.rotation.y * sign) <= eps &&
+            abs(a.rotation.z - b.rotation.z * sign) <= eps &&
+            abs(a.rotation.w - b.rotation.w * sign) <= eps
     }
 
     private func syncSkinnedPoses() {

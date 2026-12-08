@@ -100,4 +100,62 @@ struct VRMSkinningAndExternalPoseTests {
         let dstDot = abs(dstRot.x * expectedHalf.x + dstRot.y * expectedHalf.y + dstRot.z * expectedHalf.z + dstRot.w * expectedHalf.w)
         #expect(dstDot > 0.999)
     }
+
+    @Test("VRMUpdatePipeline array-based externalLocalTransforms overload matches dictionary behavior and protects constraint nodes")
+    func testArrayBufferExternalBoneTransforms() throws {
+        let gltfJSON: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "nodes": [
+                ["name": "hips", "children": [1]],
+                ["name": "upperArm", "translation": [0, 1, 0], "children": [2]],
+                ["name": "twistBone", "translation": [0, 0.5, 0]],
+            ],
+        ]
+        let gltf = try GLTFDocument.decode(from: try JSONSerialization.data(withJSONObject: gltfJSON))
+        let doc = VRMDocument(
+            version: .vrm1(specVersion: "1.0"),
+            gltf: gltf,
+            binaryChunk: nil,
+            requiresVRM0CoordinateConversion: false,
+            meta: VRMMeta(name: "ExternalBufferTest"),
+            humanoid: VRMHumanoid(humanBones: [.hips: 0, .leftUpperArm: 1]),
+            expressions: [:],
+            lookAt: .default,
+            firstPerson: .empty,
+            springBone: .empty,
+            materials: [],
+            nodeConstraints: [
+                VRMNodeConstraint(destinationNode: 2, kind: .rotation(source: 1, weight: 0.5)),
+            ]
+        )
+
+        var pipeline = try VRMUpdatePipeline(document: doc)
+        #expect(pipeline.protectedRuntimeNodes.contains(2))
+        #expect(!pipeline.protectedRuntimeNodes.contains(1))
+
+        let extRot = VRMQuaternion(angle: .pi / 2, axis: SIMD3<Float>(0, 0, 1))
+        let expectedHalf = VRMQuaternion(angle: .pi / 4, axis: SIMD3<Float>(0, 0, 1))
+        var buffer: [(nodeIndex: Int, transform: VRMTransform)] = []
+        buffer.reserveCapacity(pipeline.nodeGraph.nodeCount)
+
+        for frameIdx in 0..<3 {
+            buffer.removeAll(keepingCapacity: true)
+            if frameIdx == 0 {
+                buffer.append((1, VRMTransform(translation: SIMD3<Float>(0, 1, 0), rotation: extRot, scale: SIMD3<Float>(1, 1, 1))))
+            } else {
+                for idx in 0..<pipeline.nodeGraph.nodeCount {
+                    buffer.append((idx, pipeline.nodeGraph.localTransforms[idx]))
+                }
+            }
+            pipeline.update(deltaTime: 1.0 / 60.0, externalLocalTransforms: buffer)
+        }
+
+        let srcRot = pipeline.nodeGraph.localTransforms[1].rotation
+        let srcDot = abs(srcRot.x * extRot.x + srcRot.y * extRot.y + srcRot.z * extRot.z + srcRot.w * extRot.w)
+        #expect(srcDot > 0.999)
+
+        let dstRot = pipeline.nodeGraph.localTransforms[2].rotation
+        let dstDot = abs(dstRot.x * expectedHalf.x + dstRot.y * expectedHalf.y + dstRot.z * expectedHalf.z + dstRot.w * expectedHalf.w)
+        #expect(dstDot > 0.999)
+    }
 }

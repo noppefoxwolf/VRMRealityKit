@@ -24,18 +24,34 @@ public struct VRMHumanoidPoseComponent: Component, Sendable, Equatable {
     /// Enable this opt-in mode when driving bones directly via RealityKit `Entity.transform` edits,
     /// RealityKit native animations, or external IK solvers. Defaults to `false` so clearing
     /// `VRMHumanoidPoseComponent` deterministically returns the avatar to its rest pose.
+    /// Controls which glTF nodes `VRMSystem` reads from RealityKit `Entity.transform`
+    /// when `readsExternalBoneTransforms` is `true`.
+    public enum ExternalBoneReadScope: Sendable, Equatable, Hashable {
+        /// Reads all non-protected glTF nodes (supports arbitrary node animations).
+        case all
+        /// Reads only VRM humanoid bone nodes (recommended for VRIK / humanoid IK solvers).
+        case humanoidOnly
+        /// Reads only the specified glTF node indices.
+        case nodes(Set<Int>)
+    }
+
     public var readsExternalBoneTransforms: Bool
+
+    /// Scope of nodes read when `readsExternalBoneTransforms` is `true`. Defaults to `.all`.
+    public var externalBoneReadScope: ExternalBoneReadScope
 
     public init(
         normalizedRotations: [VRMHumanoidBone: simd_quatf] = [:],
         boneRotations: [VRMHumanoidBone: simd_quatf] = [:],
         hipsTranslationOffset: SIMD3<Float> = .zero,
-        readsExternalBoneTransforms: Bool = false
+        readsExternalBoneTransforms: Bool = false,
+        externalBoneReadScope: ExternalBoneReadScope = .all
     ) {
         self.normalizedRotations = normalizedRotations
         self.boneRotations = boneRotations
         self.hipsTranslationOffset = hipsTranslationOffset
         self.readsExternalBoneTransforms = readsExternalBoneTransforms
+        self.externalBoneReadScope = externalBoneReadScope
     }
 
     /// Sets or reads a rotation in VRM 1.0 Normalized T-Pose space.
