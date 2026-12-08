@@ -21,7 +21,7 @@ public struct VRMNormalizedRig: Sendable {
 
     /// Optional bones whose normalized rotations should be composed onto present child bones if missing on the avatar.
     private static let optionalBoneCompositionMap: [(optional: VRMHumanoidBone, children: [VRMHumanoidBone])] = [
-        (.chest, [.upperChest, .neck, .leftShoulder, .rightShoulder]),
+        (.chest, [.upperChest]),
         (.upperChest, [.neck, .leftShoulder, .rightShoulder]),
         (.neck, [.head]),
         (.leftShoulder, [.leftUpperArm]),

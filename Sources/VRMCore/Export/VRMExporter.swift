@@ -29,6 +29,9 @@ public enum VRMExporter {
         if document.materials.contains(where: { if case .mtoon = $0 { return true }; return false }) {
             extUsed.insert("VRMC_materials_mtoon")
         }
+        if document.materials.contains(where: { if case .unlit = $0 { return true }; return false }) {
+            extUsed.insert("KHR_materials_unlit")
+        }
         let hasMToonTexTransform = document.materials.contains {
             if case .mtoon(let m) = $0 {
                 return m.textureScale != SIMD2<Float>(1, 1) || m.textureOffset != .zero
@@ -52,15 +55,19 @@ public enum VRMExporter {
         }
         rootObj["extensions"] = rootExts
 
-        // Material extensions (VRMC_materials_mtoon)
+        // Material extensions & synced core glTF material fields (MToon, Unlit, PBR)
         if var mats = rootObj["materials"] as? [[String: Any]] {
             for idx in 0..<min(mats.count, document.materials.count) {
-                if case .mtoon(let mtoon) = document.materials[idx] {
-                    var matExts = (mats[idx]["extensions"] as? [String: Any]) ?? [:]
-                    matExts["VRMC_materials_mtoon"] = encodeMToon(mtoon)
-                    mats[idx]["extensions"] = matExts
+                switch document.materials[idx] {
+                case .mtoon(let mtoon):
+                    mats[idx]["alphaMode"] = mtoon.alphaMode.rawValue
+                    if mtoon.alphaMode == .mask {
+                        mats[idx]["alphaCutoff"] = mtoon.alphaCutoff
+                    }
+                    mats[idx]["doubleSided"] = mtoon.doubleSided
+                    var pbr = (mats[idx]["pbrMetallicRoughness"] as? [String: Any]) ?? [:]
+                    pbr["baseColorFactor"] = [mtoon.baseColorFactor.x, mtoon.baseColorFactor.y, mtoon.baseColorFactor.z, mtoon.baseColorFactor.w]
                     if mtoon.textureScale != SIMD2<Float>(1, 1) || mtoon.textureOffset != .zero,
-                       var pbr = mats[idx]["pbrMetallicRoughness"] as? [String: Any],
                        var baseTex = pbr["baseColorTexture"] as? [String: Any] {
                         var texExts = (baseTex["extensions"] as? [String: Any]) ?? [:]
                         texExts["KHR_texture_transform"] = [
@@ -69,8 +76,30 @@ public enum VRMExporter {
                         ]
                         baseTex["extensions"] = texExts
                         pbr["baseColorTexture"] = baseTex
-                        mats[idx]["pbrMetallicRoughness"] = pbr
                     }
+                    mats[idx]["pbrMetallicRoughness"] = pbr
+                    var matExts = (mats[idx]["extensions"] as? [String: Any]) ?? [:]
+                    matExts["VRMC_materials_mtoon"] = encodeMToon(mtoon)
+                    mats[idx]["extensions"] = matExts
+                case .unlit(let std):
+                    mats[idx]["alphaMode"] = std.alphaMode.rawValue
+                    if std.alphaMode == .mask {
+                        mats[idx]["alphaCutoff"] = std.alphaCutoff
+                    }
+                    mats[idx]["doubleSided"] = std.doubleSided
+                    var pbr = (mats[idx]["pbrMetallicRoughness"] as? [String: Any]) ?? [:]
+                    pbr["baseColorFactor"] = [std.baseColorFactor.x, std.baseColorFactor.y, std.baseColorFactor.z, std.baseColorFactor.w]
+                    if let texIdx = std.baseColorTextureIndex {
+                        var baseTex = (pbr["baseColorTexture"] as? [String: Any]) ?? ["index": texIdx]
+                        baseTex["index"] = texIdx
+                        pbr["baseColorTexture"] = baseTex
+                    }
+                    mats[idx]["pbrMetallicRoughness"] = pbr
+                    var matExts = (mats[idx]["extensions"] as? [String: Any]) ?? [:]
+                    matExts["KHR_materials_unlit"] = [String: Any]()
+                    mats[idx]["extensions"] = matExts
+                case .pbr:
+                    break
                 }
             }
             rootObj["materials"] = mats
@@ -93,6 +122,12 @@ public enum VRMExporter {
             rebakeVRM0CoordinatesToVRM1(document: document, rootObj: &rootObj, binaryChunk: &outputBinary)
         }
 
+        // Omit empty top-level glTF arrays that violate glTF 2.0 minItems: 1
+        for key in ["extensionsRequired", "scenes", "nodes", "meshes", "accessors", "bufferViews", "buffers", "materials", "textures", "images", "samplers", "skins", "animations"] {
+            if let arr = rootObj[key] as? [Any], arr.isEmpty {
+                rootObj.removeValue(forKey: key)
+            }
+        }
         let jsonData = try JSONSerialization.data(withJSONObject: rootObj, options: [.sortedKeys])
         return GLBWriter.write(json: jsonData, binary: outputBinary)
     }
@@ -151,20 +186,23 @@ public enum VRMExporter {
         }
 
         func readFloatLE(_ data: Data, at offset: Int) -> Float {
-            let b0 = UInt32(data[offset])
-            let b1 = UInt32(data[offset + 1]) << 8
-            let b2 = UInt32(data[offset + 2]) << 16
-            let b3 = UInt32(data[offset + 3]) << 24
+            let base = data.startIndex + offset
+            let b0 = UInt32(data[base])
+            let b1 = UInt32(data[base + 1]) << 8
+            let b2 = UInt32(data[base + 2]) << 16
+            let b3 = UInt32(data[base + 3]) << 24
             return Float(bitPattern: b0 | b1 | b2 | b3)
         }
 
         func writeFloatLE(_ value: Float, to data: inout Data, at offset: Int) {
+            let base = data.startIndex + offset
             let bits = value.bitPattern
-            data[offset] = UInt8(bits & 0xFF)
-            data[offset + 1] = UInt8((bits >> 8) & 0xFF)
-            data[offset + 2] = UInt8((bits >> 16) & 0xFF)
-            data[offset + 3] = UInt8((bits >> 24) & 0xFF)
+            data[base] = UInt8(bits & 0xFF)
+            data[base + 1] = UInt8((bits >> 8) & 0xFF)
+            data[base + 2] = UInt8((bits >> 16) & 0xFF)
+            data[base + 3] = UInt8((bits >> 24) & 0xFF)
         }
+        var flippedByteOffsets = Set<Int>()
 
         var accessorsJSON = rootObj["accessors"] as? [[String: Any]]
 
@@ -185,11 +223,18 @@ public enum VRMExporter {
                 for i in 0..<acc.count {
                     let off = base + i * stride
                     guard off >= 0, off + 12 <= bin.count else { continue }
-                    let x = -readFloatLE(bin, at: off)
+                    let x: Float
                     let y = readFloatLE(bin, at: off + 4)
-                    let z = -readFloatLE(bin, at: off + 8)
-                    writeFloatLE(x, to: &bin, at: off)
-                    writeFloatLE(z, to: &bin, at: off + 8)
+                    let z: Float
+                    if flippedByteOffsets.insert(off).inserted {
+                        x = -readFloatLE(bin, at: off)
+                        z = -readFloatLE(bin, at: off + 8)
+                        writeFloatLE(x, to: &bin, at: off)
+                        writeFloatLE(z, to: &bin, at: off + 8)
+                    } else {
+                        x = readFloatLE(bin, at: off)
+                        z = readFloatLE(bin, at: off + 8)
+                    }
                     minVal = SIMD3<Float>(min(minVal.x, x), min(minVal.y, y), min(minVal.z, z))
                     maxVal = SIMD3<Float>(max(maxVal.x, x), max(maxVal.y, y), max(maxVal.z, z))
                     updatedBounds = true

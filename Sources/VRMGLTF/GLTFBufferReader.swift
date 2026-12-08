@@ -190,8 +190,13 @@ public struct GLTFBufferReader: Sendable {
     }
 
     private func resolveBufferData(bufferIndex: Int) throws(GLTFBufferError) -> Data {
-        if bufferIndex >= 0, bufferIndex < document.buffers.count,
-           let uri = document.buffers[bufferIndex].uri, uri.hasPrefix("data:") {
+        if bufferIndex < 0 || (!document.buffers.isEmpty && bufferIndex >= document.buffers.count) {
+            throw .missingBinaryBuffer
+        }
+        if bufferIndex < document.buffers.count, let uri = document.buffers[bufferIndex].uri {
+            guard uri.hasPrefix("data:") else {
+                throw .missingBinaryBuffer
+            }
             guard let commaIndex = uri.firstIndex(of: ",") else {
                 throw .invalidDataURI
             }
@@ -213,7 +218,8 @@ public struct GLTFBufferReader: Sendable {
         guard view.byteOffset >= 0, view.byteLength >= 0, view.byteOffset + view.byteLength <= bin.count else {
             throw .byteRangeOutOfBounds(offset: view.byteOffset, length: view.byteLength, bufferSize: bin.count)
         }
-        return bin.subdata(in: view.byteOffset..<(view.byteOffset + view.byteLength))
+        let start = bin.startIndex + view.byteOffset
+        return bin.subdata(in: start..<(start + view.byteLength))
     }
 
     private func readFloatComponents(accessor: GLTFAccessor) throws(GLTFBufferError) -> [Float] {

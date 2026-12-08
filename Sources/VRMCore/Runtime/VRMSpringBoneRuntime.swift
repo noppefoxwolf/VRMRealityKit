@@ -89,7 +89,11 @@ public struct VRMSpringBoneRuntime: Sendable {
     }
 
     public mutating func update(deltaTime: Float, graph: inout VRMNodeGraph) {
-        guard configuration.isEnabled, deltaTime > 1e-6, !chains.isEmpty else { return }
+        guard configuration.isEnabled, !chains.isEmpty else { return }
+        if deltaTime <= 1e-6 {
+            applyCurrentTails(to: &graph)
+            return
+        }
 
         let maxStep = max(configuration.maxSubStepDeltaTime, 1e-4)
         let steps = min(max(Int(ceil(deltaTime / maxStep)), 1), max(configuration.maxSubSteps, 1))
@@ -97,6 +101,25 @@ public struct VRMSpringBoneRuntime: Sendable {
 
         for _ in 0..<steps {
             stepSimulation(dt: dt, graph: &graph)
+        }
+    }
+
+    /// Re-applies stored `currentTail` rotations when `deltaTime == 0` so SpringBones do not snap to rest pose.
+    private func applyCurrentTails(to graph: inout VRMNodeGraph) {
+        for chain in chains {
+            for state in chain.joints {
+                let nodeIdx = state.joint.node
+                guard nodeIdx >= 0, nodeIdx < graph.nodeCount else { continue }
+                let headWorld = graph.worldPosition(of: nodeIdx)
+                let parentWorldRot = graph.parentWorldRotation(of: nodeIdx)
+                let tailWorld = toWorld(state.currentTail, centerNode: chain.centerNode, graph: graph)
+                let worldRestRot = (parentWorldRot * state.initialLocalRotation).normalized
+                let fromDir = worldRestRot.act(state.boneAxis)
+                let toDir = vrmNormalize(tailWorld - headWorld, fallback: fromDir)
+                let deltaWorldRot = VRMQuaternion(from: fromDir, to: toDir)
+                graph.localTransforms[nodeIdx].rotation = (parentWorldRot.inverse * deltaWorldRot * worldRestRot).normalized
+                graph.updateWorldTransforms(from: nodeIdx)
+            }
         }
     }
 
@@ -325,9 +348,12 @@ public struct VRMSpringBoneRuntime: Sendable {
                     localBoneLength = max(vrmLength(localTail), 1e-4)
                     boneAxis = vrmNormalize(localTail, fallback: SIMD3<Float>(0, -1, 0))
                 } else {
-                    // Single-joint spring fallback: virtual 7cm tail along -Y in local space
+                    // Virtual 7cm tail along local bone offset (fallback -Y) per UniVRM VRM 0.x spec
                     localBoneLength = 0.07
-                    boneAxis = SIMD3<Float>(0, -1, 0)
+                    let localPos = graph.restTransforms[nodeIdx].translation
+                    boneAxis = vrmLengthSquared(localPos) > 1e-6
+                        ? vrmNormalize(localPos, fallback: SIMD3<Float>(0, -1, 0))
+                        : SIMD3<Float>(0, -1, 0)
                     tailWorld = graph.worldMatrices[nodeIdx].transformPoint(boneAxis * localBoneLength)
                 }
 

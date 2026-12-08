@@ -706,17 +706,18 @@ public enum VRMLoaderCore {
             }
             let restGraph = VRMNodeGraph(restTransforms: restTransforms, parents: parents, children: children)
             let fpPos = restGraph.modelMatrices[fpBone].transformPoint(.zero)
-            let headPos = restGraph.modelMatrices[headIdx].transformPoint(.zero)
-            lookAtOffset1 += (fpPos - headPos)
+            let localDelta = restGraph.modelMatrices[headIdx].inverse.transformPoint(fpPos)
+            lookAtOffset1 += localDelta
         }
         let lookAtType: VRMLookAtType = (fp0?.lookAtTypeName?.lowercased() == "blendshape") ? .expression : .bone
+        let defaultOutputScale: Float = (lookAtType == .expression) ? 1.0 : 10.0
         let lookAt = VRMLookAt(
             offsetFromHeadBone: lookAtOffset1,
             type: lookAtType,
-            rangeMapHorizontalInner: makeRangeMap(from: fp0?.lookAtHorizontalInner),
-            rangeMapHorizontalOuter: makeRangeMap(from: fp0?.lookAtHorizontalOuter),
-            rangeMapVerticalDown: makeRangeMap(from: fp0?.lookAtVerticalDown),
-            rangeMapVerticalUp: makeRangeMap(from: fp0?.lookAtVerticalUp)
+            rangeMapHorizontalInner: makeRangeMap(from: fp0?.lookAtHorizontalInner, defaultOutputScale: defaultOutputScale),
+            rangeMapHorizontalOuter: makeRangeMap(from: fp0?.lookAtHorizontalOuter, defaultOutputScale: defaultOutputScale),
+            rangeMapVerticalDown: makeRangeMap(from: fp0?.lookAtVerticalDown, defaultOutputScale: defaultOutputScale),
+            rangeMapVerticalUp: makeRangeMap(from: fp0?.lookAtVerticalUp, defaultOutputScale: defaultOutputScale)
         )
 
         var fpAnnotations: [VRMFirstPersonAnnotation] = []
@@ -851,25 +852,26 @@ public enum VRMLoaderCore {
         return VRMSpringBone(colliders: colliders, colliderGroups: colliderGroups, springs: springs)
     }
 
-    /// VRM 0.x specifies only root bones; expands every root-to-leaf child branch into separate VRM 1.0 springs.
+    /// VRM 0.x specifies only root bones; expands every root-to-leaf branch into non-overlapping chains
+    /// so shared ancestor bones are owned by a single spring and never clobbered by sibling branches.
     private static func expandBoneBranches(rootNode: Int, nodes: [GLTFNode]) -> [[Int]] {
         guard rootNode >= 0, rootNode < nodes.count else { return [] }
         var branches: [[Int]] = []
-        func dfs(_ node: Int, path: [Int], visited: Set<Int>) {
-            guard node >= 0, node < nodes.count, !visited.contains(node) else { return }
-            var nextVisited = visited
-            nextVisited.insert(node)
-            let nextPath = path + [node]
-            let validChildren = nodes[node].children.filter { $0 >= 0 && $0 < nodes.count && !nextVisited.contains($0) }
+        var visited = Set<Int>()
+        func walk(_ node: Int, currentChain: [Int]) {
+            guard node >= 0, node < nodes.count, visited.insert(node).inserted else { return }
+            let nextChain = currentChain + [node]
+            let validChildren = nodes[node].children.filter { $0 >= 0 && $0 < nodes.count && !visited.contains($0) }
             if validChildren.isEmpty {
-                branches.append(nextPath)
+                branches.append(nextChain)
             } else {
-                for child in validChildren {
-                    dfs(child, path: nextPath, visited: nextVisited)
+                walk(validChildren[0], currentChain: nextChain)
+                for sibling in validChildren.dropFirst() {
+                    walk(sibling, currentChain: [])
                 }
             }
         }
-        dfs(rootNode, path: [], visited: [])
+        walk(rootNode, currentChain: [])
         return branches
     }
 
@@ -973,11 +975,24 @@ public enum VRMLoaderCore {
             let shadeColor = vec3(p.vectorProperties["_ShadeColor"], default: SIMD3<Float>(0.97, 0.81, 0.86))
             let rimColor = vec3(p.vectorProperties["_RimColor"], default: .zero)
             let outlineColor = vec3(p.vectorProperties["_OutlineColor"], default: .zero)
-            let emissiveColor = vec3(p.vectorProperties["_EmissionColor"], default: vec3(gltfMat.emissiveFactor, default: .zero))
+            let rawEmissive = vec3(p.vectorProperties["_EmissionColor"], default: vec3(gltfMat.emissiveFactor, default: .zero))
+            let maxEmissive = max(rawEmissive.x, max(rawEmissive.y, rawEmissive.z))
+            let emissiveStrength: Float = maxEmissive > 1.0 ? maxEmissive : gltfMat.emissiveStrength
+            let emissiveColor: SIMD3<Float> = maxEmissive > 1.0 ? (rawEmissive / maxEmissive) : rawEmissive
 
             let mainTexST = p.vectorProperties["_MainTex"]
             let uvScale = (mainTexST != nil && mainTexST!.count >= 4) ? SIMD2<Float>(mainTexST![0], mainTexST![1]) : SIMD2<Float>(1, 1)
-            let uvOffset = (mainTexST != nil && mainTexST!.count >= 4) ? SIMD2<Float>(mainTexST![2], mainTexST![3]) : .zero
+            let uvOffset = (mainTexST != nil && mainTexST!.count >= 4)
+                ? SIMD2<Float>(mainTexST![2], 1.0 - mainTexST![3] - uvScale.y)
+                : .zero
+
+            let baseQueue: Int
+            switch alphaMode {
+            case .mask: baseQueue = 2450
+            case .blend: baseQueue = transparentWithZWrite ? 2501 : 3000
+            case .opaque: baseQueue = 2000
+            }
+            let rqOffset = (p.renderQueue ?? baseQueue) - baseQueue
 
             return .mtoon(VRMMToonMaterial(
                 name: p.name ?? gltfMat.name,
@@ -985,7 +1000,7 @@ public enum VRMLoaderCore {
                 alphaCutoff: p.floatProperties["_Cutoff"] ?? gltfMat.alphaCutoff,
                 doubleSided: doubleSided,
                 transparentWithZWrite: transparentWithZWrite,
-                renderQueueOffsetNumber: (p.renderQueue ?? 2000) - (alphaMode == .blend ? 3000 : 2000),
+                renderQueueOffsetNumber: rqOffset,
                 baseColorFactor: baseColor,
                 baseColorTextureIndex: p.textureProperties["_MainTex"] ?? gltfMat.pbrMetallicRoughness?.baseColorTexture?.index,
                 shadeColorFactor: shadeColor,
@@ -997,7 +1012,7 @@ public enum VRMLoaderCore {
                 normalTextureScale: p.floatProperties["_BumpScale"] ?? 1.0,
                 emissiveFactor: emissiveColor,
                 emissiveTextureIndex: p.textureProperties["_EmissionMap"] ?? gltfMat.emissiveTexture?.index,
-                emissiveStrength: 1.0,
+                emissiveStrength: emissiveStrength,
                 matcapFactor: SIMD3<Float>(1, 1, 1),
                 matcapTextureIndex: p.textureProperties["_SphereAdd"],
                 parametricRimColorFactor: rimColor,
@@ -1012,8 +1027,8 @@ public enum VRMLoaderCore {
                 outlineLightingMixFactor: Int(p.floatProperties["_OutlineColorMode"] ?? 0) == 0 ? 0.0 : (p.floatProperties["_OutlineLightingMix"] ?? 1.0),
                 uvAnimationMaskTextureIndex: p.textureProperties["_UvAnimMaskTexture"],
                 uvAnimationScrollXSpeedFactor: p.floatProperties["_UvAnimScrollX"] ?? 0.0,
-                uvAnimationScrollYSpeedFactor: p.floatProperties["_UvAnimScrollY"] ?? 0.0,
-                uvAnimationRotationSpeedFactor: p.floatProperties["_UvAnimRotation"] ?? 0.0,
+                uvAnimationScrollYSpeedFactor: -(p.floatProperties["_UvAnimScrollY"] ?? 0.0),
+                uvAnimationRotationSpeedFactor: (p.floatProperties["_UvAnimRotation"] ?? 0.0) * 2.0 * Float.pi,
                 textureScale: uvScale,
                 textureOffset: uvOffset
             ))

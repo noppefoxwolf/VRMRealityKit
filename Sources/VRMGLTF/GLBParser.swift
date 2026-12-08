@@ -105,9 +105,9 @@ public enum GLBParser {
                 guard chunkType == jsonChunkType else {
                     throw .missingJSONChunk
                 }
-                jsonChunk = data.subdata(in: offset..<payloadEnd)
+                jsonChunk = data.subdata(in: (data.startIndex + offset)..<(data.startIndex + payloadEnd))
             } else if chunkType == binaryChunkType && binaryChunk == nil {
-                binaryChunk = data.subdata(in: offset..<payloadEnd)
+                binaryChunk = data.subdata(in: (data.startIndex + offset)..<(data.startIndex + payloadEnd))
             }
             // Per glTF 2.0 spec, unknown chunk types MUST be ignored.
 

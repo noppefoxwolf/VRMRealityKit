@@ -137,7 +137,7 @@ private func findSegmentIndex(times: [Float], time: Float) -> Int {
     var high = times.count - 2
     while low <= high {
         let mid = (low + high) >> 1
-        if times[mid] <= time && time <= times[mid + 1] {
+        if times[mid] <= time && time < times[mid + 1] {
             return mid
         } else if times[mid] < time {
             low = mid + 1
@@ -330,9 +330,14 @@ public enum VRMALoader {
                         let lSrcInv = restGraph.restTransforms[targetNode].rotation.normalized.inverse
                         let prefix = (wSrc * lSrcInv).normalized
                         let wSrcInv = wSrc.inverse
-                        let quats = rawQuats.map { q -> VRMQuaternion in
-                            let qLocal = VRMQuaternion(x: q.x, y: q.y, z: q.z, w: q.w).normalized
-                            return (prefix * qLocal * wSrcInv).normalized
+                        let isCubic = (sampler.interpolation == .cubicSpline)
+                        let quats = rawQuats.enumerated().map { idx, q -> VRMQuaternion in
+                            let qRaw = VRMQuaternion(x: q.x, y: q.y, z: q.z, w: q.w)
+                            if isCubic && (idx % 3 != 1) {
+                                // CUBICSPLINE in/out tangents are derivatives (dq/dt), not unit quaternions
+                                return prefix * qRaw * wSrcInv
+                            }
+                            return (prefix * qRaw.normalized * wSrcInv).normalized
                         }
                         humanoidRotationTracks[bone] = VRMQuatTrack(
                             times: times,
@@ -340,7 +345,11 @@ public enum VRMALoader {
                             interpolation: sampler.interpolation
                         )
                     } else if targetNode == lookAtNode {
-                        let quats = rawQuats.map { VRMQuaternion(x: $0.x, y: $0.y, z: $0.z, w: $0.w).normalized }
+                        let isCubic = (sampler.interpolation == .cubicSpline)
+                        let quats = rawQuats.enumerated().map { idx, q -> VRMQuaternion in
+                            let qRaw = VRMQuaternion(x: q.x, y: q.y, z: q.z, w: q.w)
+                            return (isCubic && idx % 3 != 1) ? qRaw : qRaw.normalized
+                        }
                         lookAtRotationTrack = VRMQuatTrack(
                             times: times,
                             values: quats,
@@ -350,7 +359,12 @@ public enum VRMALoader {
                 case .translation:
                     let vecs = try reader.readVec3(accessorIndex: sampler.output)
                     if targetNode == hipsNode {
-                        let modelVecs = vecs.map { hipsParentModelMatrix.transformPoint($0) }
+                        let isCubic = (sampler.interpolation == .cubicSpline)
+                        let modelVecs = vecs.enumerated().map { idx, v -> SIMD3<Float> in
+                            (isCubic && idx % 3 != 1)
+                                ? hipsParentModelMatrix.transformDirection(v)
+                                : hipsParentModelMatrix.transformPoint(v)
+                        }
                         hipsTranslationTrack = VRMVec3Track(
                             times: times,
                             values: modelVecs,
