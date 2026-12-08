@@ -25,8 +25,8 @@ enum VRIKSystemExecutor {
     static func update(context: SceneUpdateContext) {
         let dt = Float(context.deltaTime)
         for entity in context.entities(matching: query, updatingSystemWhen: .rendering) {
-            guard let comp = entity.components[VRIKComponent.self] else { continue }
             MainActor.assumeIsolated {
+                guard let comp = entity.components[VRIKComponent.self] else { return }
                 let state: VRIKRuntimeState
                 if let runtime = entity.components[VRIKRuntimeComponent.self],
                    runtime.state.ownerEntity === entity {

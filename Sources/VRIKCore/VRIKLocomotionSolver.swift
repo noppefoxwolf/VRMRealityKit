@@ -27,16 +27,20 @@ public struct VRIKLocomotionState: Sendable, Equatable {
     public var rightFoot: VRIKFootStepState
     public var leftFootSpacing: Float
     public var rightFootSpacing: Float
+    /// Default ankle/foot height derived from the avatar's rest pose when `configuration.footYOffset` is `nil`.
+    public var restFootYOffset: Float
     public var isInitialized: Bool
 
     public init(
-        leftFootSpacing: Float = -0.10,
-        rightFootSpacing: Float = 0.10
+        leftFootSpacing: Float = 0.10,
+        rightFootSpacing: Float = -0.10,
+        restFootYOffset: Float = 0.08
     ) {
-        self.leftFoot = VRIKFootStepState(position: SIMD3<Float>(leftFootSpacing, 0, 0))
-        self.rightFoot = VRIKFootStepState(position: SIMD3<Float>(rightFootSpacing, 0, 0))
+        self.leftFoot = VRIKFootStepState(position: SIMD3<Float>(leftFootSpacing, restFootYOffset, 0))
+        self.rightFoot = VRIKFootStepState(position: SIMD3<Float>(rightFootSpacing, restFootYOffset, 0))
         self.leftFootSpacing = leftFootSpacing
         self.rightFootSpacing = rightFootSpacing
+        self.restFootYOffset = restFootYOffset
         self.isInitialized = false
     }
 
@@ -55,14 +59,15 @@ public struct VRIKLocomotionState: Sendable, Equatable {
         deltaTime: Float,
         configuration: VRIKLocomotionConfiguration
     ) -> (left: SIMD3<Float>, right: SIMD3<Float>) {
+        let footY = floorY + (configuration.footYOffset ?? restFootYOffset)
         let idealLeft = SIMD3<Float>(
             bodyPosition.x + bodyRight.x * leftFootSpacing,
-            floorY + configuration.footYOffset,
+            footY,
             bodyPosition.z + bodyRight.z * leftFootSpacing
         )
         let idealRight = SIMD3<Float>(
             bodyPosition.x + bodyRight.x * rightFootSpacing,
-            floorY + configuration.footYOffset,
+            footY,
             bodyPosition.z + bodyRight.z * rightFootSpacing
         )
 
@@ -128,7 +133,9 @@ public struct VRIKLocomotionState: Sendable, Equatable {
 
         if foot.progress < 1.0 {
             let nextProgress = min(foot.progress + deltaTime * configuration.stepSpeed, 1.0)
-            var pos = vrikLerp(foot.oldPosition, foot.targetPosition, t: nextProgress)
+            // Smoothstep horizontally for gentler foot launch/plant, sine arc vertically for lift.
+            let smoothT = nextProgress * nextProgress * (3.0 - 2.0 * nextProgress)
+            var pos = vrikLerp(foot.oldPosition, foot.targetPosition, t: smoothT)
             pos.y += sin(nextProgress * .pi) * configuration.stepHeight
             foot.currentPosition = pos
             foot.progress = nextProgress

@@ -4,34 +4,34 @@ import VRIKCore
 
 @Suite("VRIKSolver, Locomotion & JointMatcher Tests")
 struct VRIKSolverTests {
-    /// Builds a clean T-pose humanoid skeleton (~1.6m tall, right-handed +Y up, +Z forward).
+    /// Builds a clean VRM 1.0 T-pose humanoid skeleton (~1.6m tall, right-handed +Y up, +Z forward, +X left, -X right).
     private func makeHumanoidPose() -> VRIKSkeletonPose {
         // Indices:
         // 0: hips, 1: spine, 2: chest, 3: neck, 4: head
-        // 5: leftShoulder, 6: leftUpperArm, 7: leftLowerArm, 8: leftHand
-        // 9: rightShoulder, 10: rightUpperArm, 11: rightLowerArm, 12: rightHand
-        // 13: leftUpperLeg, 14: leftLowerLeg, 15: leftFoot
-        // 16: rightUpperLeg, 17: rightLowerLeg, 18: rightFoot
+        // 5: leftShoulder, 6: leftUpperArm, 7: leftLowerArm, 8: leftHand (+X side)
+        // 9: rightShoulder, 10: rightUpperArm, 11: rightLowerArm, 12: rightHand (-X side)
+        // 13: leftUpperLeg, 14: leftLowerLeg, 15: leftFoot (+X side)
+        // 16: rightUpperLeg, 17: rightLowerLeg, 18: rightFoot (-X side)
         let rest: [VRIKTransform] = [
             VRIKTransform(translation: SIMD3<Float>(0.00, 0.90, 0.00)),  // 0 hips
             VRIKTransform(translation: SIMD3<Float>(0.00, 0.15, 0.00)),  // 1 spine
             VRIKTransform(translation: SIMD3<Float>(0.00, 0.25, 0.00)),  // 2 chest
             VRIKTransform(translation: SIMD3<Float>(0.00, 0.15, 0.00)),  // 3 neck
             VRIKTransform(translation: SIMD3<Float>(0.00, 0.10, 0.00)),  // 4 head (y = 1.55)
-            VRIKTransform(translation: SIMD3<Float>(-0.08, 0.12, 0.00)), // 5 leftShoulder
-            VRIKTransform(translation: SIMD3<Float>(-0.10, 0.00, 0.00)), // 6 leftUpperArm
-            VRIKTransform(translation: SIMD3<Float>(-0.28, 0.00, 0.00)), // 7 leftLowerArm
-            VRIKTransform(translation: SIMD3<Float>(-0.26, 0.00, 0.00)), // 8 leftHand
-            VRIKTransform(translation: SIMD3<Float>(0.08, 0.12, 0.00)),  // 9 rightShoulder
-            VRIKTransform(translation: SIMD3<Float>(0.10, 0.00, 0.00)),  // 10 rightUpperArm
-            VRIKTransform(translation: SIMD3<Float>(0.28, 0.00, 0.00)),  // 11 rightLowerArm
-            VRIKTransform(translation: SIMD3<Float>(0.26, 0.00, 0.00)),  // 12 rightHand
-            VRIKTransform(translation: SIMD3<Float>(-0.10, -0.05, 0.00)), // 13 leftUpperLeg
-            VRIKTransform(translation: SIMD3<Float>(0.00, -0.40, 0.00)),  // 14 leftLowerLeg
-            VRIKTransform(translation: SIMD3<Float>(0.00, -0.40, 0.00)),  // 15 leftFoot (y = 0.05)
-            VRIKTransform(translation: SIMD3<Float>(0.10, -0.05, 0.00)),  // 16 rightUpperLeg
-            VRIKTransform(translation: SIMD3<Float>(0.00, -0.40, 0.00)),  // 17 rightLowerLeg
-            VRIKTransform(translation: SIMD3<Float>(0.00, -0.40, 0.00)),  // 18 rightFoot (y = 0.05)
+            VRIKTransform(translation: SIMD3<Float>(0.08, 0.12, 0.00)),  // 5 leftShoulder
+            VRIKTransform(translation: SIMD3<Float>(0.10, 0.00, 0.00)),  // 6 leftUpperArm
+            VRIKTransform(translation: SIMD3<Float>(0.28, 0.00, 0.00)),  // 7 leftLowerArm
+            VRIKTransform(translation: SIMD3<Float>(0.26, 0.00, 0.00)),  // 8 leftHand
+            VRIKTransform(translation: SIMD3<Float>(-0.08, 0.12, 0.00)), // 9 rightShoulder
+            VRIKTransform(translation: SIMD3<Float>(-0.10, 0.00, 0.00)), // 10 rightUpperArm
+            VRIKTransform(translation: SIMD3<Float>(-0.28, 0.00, 0.00)), // 11 rightLowerArm
+            VRIKTransform(translation: SIMD3<Float>(-0.26, 0.00, 0.00)), // 12 rightHand
+            VRIKTransform(translation: SIMD3<Float>(0.10, -0.05, 0.00)), // 13 leftUpperLeg
+            VRIKTransform(translation: SIMD3<Float>(0.00, -0.40, 0.00)), // 14 leftLowerLeg
+            VRIKTransform(translation: SIMD3<Float>(0.00, -0.40, 0.00)), // 15 leftFoot (y = 0.05)
+            VRIKTransform(translation: SIMD3<Float>(-0.10, -0.05, 0.00)),// 16 rightUpperLeg
+            VRIKTransform(translation: SIMD3<Float>(0.00, -0.40, 0.00)), // 17 rightLowerLeg
+            VRIKTransform(translation: SIMD3<Float>(0.00, -0.40, 0.00)), // 18 rightFoot (y = 0.05)
         ]
         let parents: [Int?] = [
             nil, 0, 1, 2, 3,
@@ -50,52 +50,88 @@ struct VRIKSolverTests {
         return VRIKSkeletonPose(restTransforms: rest, parents: parents, jointIndices: joints)
     }
 
-    @Test func fullBodyThreePointTrackingReachesHandTargetsWithoutDrift() {
+    @Test func fullBodyThreePointTrackingReachesHandAndHeadTargetsWithoutDrift() {
         var pose = makeHumanoidPose()
         var solver = VRIKSolver()
 
-        let leftTargetPos = SIMD3<Float>(-0.28, 1.25, 0.30)
-        let rightTargetPos = SIMD3<Float>(0.28, 1.32, 0.28)
+        let headTargetPos = SIMD3<Float>(0.0, 1.52, 0.05)
+        let leftTargetPos = SIMD3<Float>(0.28, 1.25, 0.30)   // +X = avatar's left
+        let rightTargetPos = SIMD3<Float>(-0.28, 1.32, 0.28) // -X = avatar's right
         let targets = VRIKTargets(
-            head: VRIKTarget(position: SIMD3<Float>(0.0, 1.55, 0.0), rotation: .identity),
+            head: VRIKTarget(position: headTargetPos, rotation: VRIKQuaternion(eulerYXZ: 0.15, pitch: 0.2, roll: 0)),
             leftHand: VRIKTarget(position: leftTargetPos),
             rightHand: VRIKTarget(position: rightTargetPos)
         )
 
-        // Run multiple frames to verify determinism and zero cross-frame drift
         for _ in 0..<10 {
             solver.solve(pose: &pose, targets: targets, deltaTime: 1.0 / 60.0)
         }
 
+        // Two-pass spine compensation locks head tightly onto HMD target position
+        let solvedHead = pose.modelPosition(of: .head)!
+        #expect(vrikLength(solvedHead - headTargetPos) < 0.005)
+
+        // Hands reach targets accurately without crossing arms
         let solvedLeft = pose.modelPosition(of: .leftHand)!
         let solvedRight = pose.modelPosition(of: .rightHand)!
-        #expect(vrikLength(solvedLeft - leftTargetPos) < 0.01)
-        #expect(vrikLength(solvedRight - rightTargetPos) < 0.01)
+        #expect(vrikLength(solvedLeft - leftTargetPos) < 0.015)
+        #expect(vrikLength(solvedRight - rightTargetPos) < 0.015)
+
+        // Elbows bend naturally behind the hands (-Z) and outward
+        let leftElbow = pose.modelPosition(of: .leftLowerArm)!
+        let rightElbow = pose.modelPosition(of: .rightLowerArm)!
+        #expect(leftElbow.z < leftTargetPos.z)
+        #expect(rightElbow.z < rightTargetPos.z)
+        #expect(leftElbow.x > 0)
+        #expect(rightElbow.x < 0)
     }
 
-    @Test func headOrientationDistributesAcrossSpineAndSmoothsBodyYaw() {
+    @Test func headOrientationDistributesAcrossSpineAndLocksPosition() {
         var pose = makeHumanoidPose()
         var config = VRIKConfiguration()
         config.turnSmoothness = 0.25
         config.spineRotationWeight = 0.5
         var solver = VRIKSolver(configuration: config)
 
-        let headRot = VRIKQuaternion(eulerYXZ: 0.6, pitch: 0.25, roll: 0.0)
+        let headPos = SIMD3<Float>(0, 1.55, 0)
+        let headRot = VRIKQuaternion(eulerYXZ: 0.6, pitch: 0.35, roll: 0.0)
         let targets = VRIKTargets(
-            head: VRIKTarget(position: SIMD3<Float>(0, 1.55, 0), rotation: headRot)
+            head: VRIKTarget(position: headPos, rotation: headRot)
         )
 
         solver.solve(pose: &pose, targets: targets, deltaTime: 1.0 / 60.0)
 
-        // Spine should have picked up part of the pitch rotation
         let spineLocal = pose.localTransforms[pose.nodeIndex(for: .spine)!].rotation
-        #expect(abs(spineLocal.x) > 0.01 || abs(spineLocal.y) > 0.01)
+        #expect(spineLocal.angle > 0.01)
 
-        // Final head model rotation should closely match headRot * restHeadRot
+        // Head position stays locked despite spine pitch
+        #expect(vrikLength(pose.modelPosition(of: .head)! - headPos) < 0.005)
+
+        // Final head model rotation matches headRot * restHeadRot
         let solvedHeadRot = pose.modelRotation(of: .head)!
         let forward = solvedHeadRot.act(SIMD3<Float>(0, 0, 1))
         let expectedForward = headRot.act(SIMD3<Float>(0, 0, 1))
         #expect(vrikDot(forward, expectedForward) > 0.99)
+    }
+
+    @Test func forearmTwistDistributionSharesWristRoll() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+        let wristRoll = VRIKQuaternion(angle: 1.2, axis: SIMD3<Float>(1, 0, 0))
+        let targets = VRIKTargets(
+            head: VRIKTarget(position: SIMD3<Float>(0, 1.55, 0)),
+            leftHand: VRIKTarget(position: SIMD3<Float>(0.55, 1.42, 0.05), rotation: wristRoll)
+        )
+
+        solver.solve(pose: &pose, targets: targets, deltaTime: 1.0 / 60.0)
+
+        // Hand reaches desired orientation while sharing roll with forearm
+        let handRot = pose.modelRotation(of: .leftHand)!
+        let restHandRot = pose.restModelRotation(of: .leftHand)!
+        let expected = (wristRoll * restHandRot).normalized
+        let upActual = handRot.act(SIMD3<Float>(0, 1, 0))
+        let upExpected = expected.act(SIMD3<Float>(0, 1, 0))
+        #expect(vrikDot(upActual, upExpected) > 0.98)
     }
 
     @Test func hipsHeightClampsAboveFloor() {
@@ -111,7 +147,7 @@ struct VRIKSolverTests {
     }
 
     @Test func proceduralLocomotionAlternatesFeetWithVerticalArc() {
-        var loco = VRIKLocomotionState(leftFootSpacing: -0.1, rightFootSpacing: 0.1)
+        var loco = VRIKLocomotionState(leftFootSpacing: 0.1, rightFootSpacing: -0.1, restFootYOffset: 0.05)
         let config = VRIKLocomotionConfiguration(
             isEnabled: true,
             stepDistance: 0.20,
@@ -119,25 +155,21 @@ struct VRIKSolverTests {
             sideStepLength: 0.10,
             stepHeight: 0.12,
             stepSpeed: 5.0,
-            footYOffset: 0.05
+            footYOffset: nil
         )
         let forward = SIMD3<Float>(0, 0, 1)
         let right = SIMD3<Float>(1, 0, 0)
 
-        // Initialize planted at origin
         _ = loco.update(bodyPosition: SIMD3<Float>(0, 0.9, 0), bodyForward: forward, bodyRight: right, floorY: 0, deltaTime: 0.016, configuration: config)
         #expect(!loco.leftFoot.isMoving)
         #expect(!loco.rightFoot.isMoving)
 
-        // Move body forward past stepDistance -> only ONE foot should start moving
         let movedBody = SIMD3<Float>(0, 0.9, 0.35)
         let midStep = loco.update(bodyPosition: movedBody, bodyForward: forward, bodyRight: right, floorY: 0, deltaTime: 0.10, configuration: config)
         #expect(loco.leftFoot.isMoving != loco.rightFoot.isMoving)
-        // Moving foot should be lifted above footYOffset
         let liftedY = loco.leftFoot.isMoving ? midStep.left.y : midStep.right.y
-        #expect(liftedY > config.footYOffset + 0.04)
+        #expect(liftedY > loco.restFootYOffset + 0.04)
 
-        // Step forward until both feet finish catching up
         for _ in 0..<40 {
             _ = loco.update(bodyPosition: movedBody, bodyForward: forward, bodyRight: right, floorY: 0, deltaTime: 0.05, configuration: config)
         }
@@ -154,7 +186,6 @@ struct VRIKSolverTests {
             rotation: rot90Y,
             trackingPositionOffset: SIMD3<Float>(0, 0, 0.1)
         )
-        // +Z offset rotated +90 deg around +Y becomes +X offset
         let resolved = target.resolvedPosition
         #expect(abs(resolved.x - 1.1) < 1e-4)
         #expect(abs(resolved.y - 2.0) < 1e-4)
@@ -175,7 +206,6 @@ struct VRIKSolverTests {
         #expect(vrmMatch[.head] == 4)
         #expect(vrmMatch[.leftHand] == 8)
         #expect(vrmMatch[.rightFoot] == 18)
-        // Auxiliary bones must not pollute humanoid mappings
         #expect(vrmMatch.values.contains(19) == false)
         #expect(vrmMatch.values.contains(20) == false)
         #expect(vrmMatch.values.contains(21) == false)

@@ -126,7 +126,11 @@ final class VRMViewerViewModel {
         }
     }
 
-    // MARK: - VRIK Demo
+    // MARK: - VRIK Demo (VRM 1.0 right-handed: +Y up, +Z forward, +X avatar left, -X avatar right)
+
+    private var ikCalibratedHeadPos = SIMD3<Float>(0.0, 1.35, 0.0)
+    private var ikCalibratedLeftHandPos = SIMD3<Float>(0.24, 1.05, 0.24)
+    private var ikCalibratedRightHandPos = SIMD3<Float>(-0.24, 1.15, 0.26)
 
     var isVRIKEnabled = false {
         didSet {
@@ -149,13 +153,13 @@ final class VRMViewerViewModel {
     var showsVRIKTargetGizmos = true {
         didSet { updateVRIKGizmoVisibility() }
     }
-    var ikHeadPosition = SIMD3<Float>(0.0, 1.48, 0.0) {
+    var ikHeadPosition = SIMD3<Float>(0.0, 1.35, 0.0) {
         didSet { syncVRIKTargets() }
     }
-    var ikLeftHandPosition = SIMD3<Float>(-0.28, 1.15, 0.28) {
+    var ikLeftHandPosition = SIMD3<Float>(0.24, 1.05, 0.24) {
         didSet { syncVRIKTargets() }
     }
-    var ikRightHandPosition = SIMD3<Float>(0.28, 1.25, 0.28) {
+    var ikRightHandPosition = SIMD3<Float>(-0.24, 1.15, 0.26) {
         didSet { syncVRIKTargets() }
     }
 
@@ -282,7 +286,7 @@ final class VRMViewerViewModel {
     }
 
     private static func makeIKGizmo(name: String, color: UIColor) -> ModelEntity {
-        let mesh = MeshResource.generateSphere(radius: 0.032)
+        let mesh = MeshResource.generateSphere(radius: 0.028)
         var mat = UnlitMaterial(color: color)
         mat.blending = .transparent(opacity: .init(floatLiteral: 0.85))
         let entity = ModelEntity(mesh: mesh, materials: [mat])
@@ -366,12 +370,60 @@ final class VRMViewerViewModel {
             avatar = loadedAvatar
             validationReport = loadedAvatar.vrm.map { VRMValidator.validate($0.document) }
 
+            // Calibrate default VRIK target positions to the avatar's actual rest proportions
+            // and pre-attach VRIKComponent while the bone Entity hierarchy is still in pure T-pose.
+            calibrateVRIKDefaults(for: loadedAvatar.vrm?.document)
+            let mapping = makeVRIKMapping(for: loadedAvatar.vrm?.document)
+            loadedAvatar.vrik = VRIKComponent(
+                mapping: mapping,
+                targets: makeVRIKTargets(
+                    headPos: ikHeadPosition,
+                    headRot: .identity,
+                    leftPos: ikLeftHandPosition,
+                    rightPos: ikRightHandPosition
+                ),
+                floorY: 0,
+                isEnabled: false
+            )
+
             reapplyComponentState()
             isLoading = false
         } catch {
             isLoading = false
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func calibrateVRIKDefaults(for document: VRMDocument?) {
+        guard let document else { return }
+        var graph = VRMNodeGraph(document: document)
+        graph.updateWorldTransforms()
+
+        let headPos: SIMD3<Float>
+        if let headIdx = document.humanoid.nodeIndex(for: .head), headIdx < graph.nodeCount {
+            headPos = graph.modelMatrices[headIdx].transformPoint(.zero)
+        } else {
+            headPos = SIMD3<Float>(0, 1.35, 0)
+        }
+
+        let chestY: Float
+        if let shoulderIdx = document.humanoid.nodeIndex(for: .leftUpperArm), shoulderIdx < graph.nodeCount {
+            chestY = graph.modelMatrices[shoulderIdx].transformPoint(.zero).y
+        } else {
+            chestY = headPos.y * 0.85
+        }
+
+        // VRM 1.0: +X is avatar's left, -X is avatar's right, +Z is forward.
+        let lateralReach = max(0.18, headPos.y * 0.17)
+        let forwardReach = max(0.20, headPos.y * 0.18)
+
+        ikCalibratedHeadPos = headPos
+        ikCalibratedLeftHandPos = SIMD3<Float>(lateralReach, chestY - 0.18, forwardReach)
+        ikCalibratedRightHandPos = SIMD3<Float>(-lateralReach, chestY - 0.04, forwardReach + 0.04)
+
+        ikHeadPosition = ikCalibratedHeadPos
+        ikLeftHandPosition = ikCalibratedLeftHandPos
+        ikRightHandPosition = ikCalibratedRightHandPos
     }
 
     // MARK: - Live Tick (Auto-Blink, Idle Sway, VRIK Demo, Wind Gust)
@@ -394,24 +446,28 @@ final class VRMViewerViewModel {
         }
 
         if isVRIKEnabled && isVRIKAutoDemoEnabled {
-            // Subtle body sway (drives procedural foot steps) + waving right hand + relaxed left hand
-            let swayX = sin(elapsed * 0.8) * 0.14
-            let headBobY = 1.46 + sin(elapsed * 1.6) * 0.04
-            let headPos = SIMD3<Float>(swayX, headBobY, sin(elapsed * 0.5) * 0.08)
+            // Gentle lateral sway (triggers procedural stepping) + waving right hand (-X) + relaxed left hand (+X)
+            let swayX = sin(elapsed * 0.75) * 0.15
+            let crouchY = sin(elapsed * 1.5) * 0.035
+            let headPos = SIMD3<Float>(
+                ikCalibratedHeadPos.x + swayX,
+                ikCalibratedHeadPos.y + crouchY,
+                ikCalibratedHeadPos.z + sin(elapsed * 0.5) * 0.05
+            )
             let headRot = VRIKQuaternion(
-                eulerYXZ: sin(elapsed * 0.9) * 0.28,
-                pitch: sin(elapsed * 1.3) * 0.10,
-                roll: sin(elapsed * 0.7) * 0.06
+                eulerYXZ: sin(elapsed * 0.85) * 0.24,
+                pitch: sin(elapsed * 1.2) * 0.08,
+                roll: sin(elapsed * 0.65) * 0.05
             )
             let rightPos = SIMD3<Float>(
-                swayX + 0.30 + sin(elapsed * 3.2) * 0.11,
-                1.32 + cos(elapsed * 3.2) * 0.09,
-                0.28 + sin(elapsed * 1.1) * 0.05
+                ikCalibratedRightHandPos.x + swayX - 0.04 + sin(elapsed * 3.0) * 0.09,
+                ikCalibratedRightHandPos.y + 0.12 + cos(elapsed * 3.0) * 0.07,
+                ikCalibratedRightHandPos.z + sin(elapsed * 1.1) * 0.04
             )
             let leftPos = SIMD3<Float>(
-                swayX - 0.26,
-                1.08 + sin(elapsed * 1.8) * 0.06,
-                0.22
+                ikCalibratedLeftHandPos.x + swayX,
+                ikCalibratedLeftHandPos.y + sin(elapsed * 1.6) * 0.04,
+                ikCalibratedLeftHandPos.z
             )
             applyVRIKTargets(headPos: headPos, headRot: headRot, leftPos: leftPos, rightPos: rightPos)
         } else if isAutoIdleEnabled {
@@ -455,9 +511,9 @@ final class VRMViewerViewModel {
     // MARK: - VRIK Controls
 
     func resetVRIKTargets() {
-        ikHeadPosition = SIMD3<Float>(0.0, 1.48, 0.0)
-        ikLeftHandPosition = SIMD3<Float>(-0.28, 1.15, 0.28)
-        ikRightHandPosition = SIMD3<Float>(0.28, 1.25, 0.28)
+        ikHeadPosition = ikCalibratedHeadPos
+        ikLeftHandPosition = ikCalibratedLeftHandPos
+        ikRightHandPosition = ikCalibratedRightHandPos
         avatar?.vrik?.reset()
         syncVRIKTargets()
     }
@@ -469,23 +525,18 @@ final class VRMViewerViewModel {
         }
 
         if isVRIKEnabled {
-            // Opt in to reading bone Entity.transform edits driven by VRIKBeforeSystem<VRMSystem>.
             avatar.vrmHumanoidPose = VRMHumanoidPoseComponent(readsExternalBoneTransforms: true)
-            let mapping = makeVRIKMapping(for: avatar.vrm?.document)
-            var config = VRIKConfiguration()
-            config.locomotion.isEnabled = isVRIKLocomotionEnabled
-            avatar.vrik = VRIKComponent(
-                mapping: mapping,
-                targets: makeVRIKTargets(
-                    headPos: ikHeadPosition,
-                    headRot: .identity,
-                    leftPos: ikLeftHandPosition,
-                    rightPos: ikRightHandPosition
-                ),
-                configuration: config,
-                floorY: 0,
-                isEnabled: true
+            var vrik = avatar.vrik ?? VRIKComponent(mapping: makeVRIKMapping(for: avatar.vrm?.document))
+            vrik.configuration.locomotion.isEnabled = isVRIKLocomotionEnabled
+            vrik.targets = makeVRIKTargets(
+                headPos: ikHeadPosition,
+                headRot: .identity,
+                leftPos: ikLeftHandPosition,
+                rightPos: ikRightHandPosition
             )
+            vrik.isEnabled = true
+            vrik.reset()
+            avatar.vrik = vrik
             updateVRIKGizmoPositions(head: ikHeadPosition, left: ikLeftHandPosition, right: ikRightHandPosition)
         } else {
             avatar.vrik?.isEnabled = false

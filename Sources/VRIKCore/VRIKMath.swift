@@ -146,6 +146,31 @@ public struct VRIKQuaternion: Sendable, Equatable, Hashable {
         return VRIKQuaternion(x: -x * inv, y: -y * inv, z: -z * inv, w: w * inv)
     }
 
+    /// Shortest rotation angle in radians (`0 ... pi`).
+    public var angle: Float {
+        let q = normalized
+        return 2.0 * acos(vrikClamp(abs(q.w), min: 0, max: 1))
+    }
+
+    /// Returns a copy of this rotation clamped so its angle does not exceed `maxRadians`.
+    public func clamped(maxAngle maxRadians: Float) -> VRIKQuaternion {
+        let currentAngle = angle
+        guard currentAngle > maxRadians, currentAngle > 1e-6 else { return normalized }
+        return VRIKQuaternion.slerp(.identity, self, t: maxRadians / currentAngle)
+    }
+
+    /// Decomposes this rotation into `swing * twist` where `twist` rotates purely around `axis`.
+    public func swingTwist(around axis: SIMD3<Float>) -> (swing: VRIKQuaternion, twist: VRIKQuaternion) {
+        let q = normalized
+        let n = vrikNormalize(axis)
+        let imag = SIMD3<Float>(q.x, q.y, q.z)
+        let proj = n * vrikDot(imag, n)
+        let rawTwist = VRIKQuaternion(x: proj.x, y: proj.y, z: proj.z, w: q.w)
+        let twist: VRIKQuaternion = rawTwist.lengthSquared > 1e-10 ? rawTwist.normalized : .identity
+        let swing = (q * twist.inverse).normalized
+        return (swing, twist)
+    }
+
     /// Rotates a 3D vector by this unit quaternion.
     @inlinable
     public func act(_ v: SIMD3<Float>) -> SIMD3<Float> {

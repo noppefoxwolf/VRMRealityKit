@@ -320,14 +320,14 @@ private struct ControlsSheetView: View {
                             ikPositionSliders(
                                 label: "Left Hand (Blue)",
                                 vector: $viewModel.ikLeftHandPosition,
-                                xRange: -0.7...0.3,
+                                xRange: -0.3...0.7,
                                 yRange: 0.6...1.8,
                                 zRange: -0.3...0.6
                             )
                             ikPositionSliders(
                                 label: "Right Hand (Red)",
                                 vector: $viewModel.ikRightHandPosition,
-                                xRange: -0.3...0.7,
+                                xRange: -0.7...0.3,
                                 yRange: 0.6...1.8,
                                 zRange: -0.3...0.6
                             )

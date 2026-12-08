@@ -5,7 +5,7 @@ import VRIKCore
 @Suite("TwoBoneIKSolver Tests")
 struct TwoBoneIKSolverTests {
     @Test func reachesTargetFromCollinearTPoseArm() {
-        // Straight T-pose right arm along +X: upper arm 0.3m, lower arm 0.28m
+        // Straight T-pose left arm along +X (VRM 1.0: +X is avatar's left): upper arm 0.3m, lower arm 0.28m
         let a = SIMD3<Float>(0.2, 1.4, 0.0)
         let b = SIMD3<Float>(0.5, 1.4, 0.0)
         let c = SIMD3<Float>(0.78, 1.4, 0.0)
@@ -17,7 +17,8 @@ struct TwoBoneIKSolverTests {
             midPosition: b,
             endPosition: c,
             targetPosition: target,
-            polePosition: pole
+            polePosition: pole,
+            restBendDirection: SIMD3<Float>(0, 0, -1)
         )
 
         // Bone lengths are preserved
@@ -29,6 +30,13 @@ struct TwoBoneIKSolverTests {
 
         // Mid joint bends toward the pole side (negative Z)
         #expect(result.solvedMidPosition.z < target.z)
+
+        // Upper-bone twist aligns the rest bend normal into the pole plane
+        let solvedBendNormal = result.rootDeltaRotation.act(SIMD3<Float>(0, 0, -1))
+        let toMidDir = vrikNormalize(result.solvedMidPosition - a)
+        let poleDirInPlane = vrikNormalize(vrikProjectOnPlane(pole - a, normal: toMidDir))
+        let bendInPlane = vrikNormalize(vrikProjectOnPlane(solvedBendNormal, normal: toMidDir))
+        #expect(vrikDot(bendInPlane, poleDirInPlane) > 0.99)
     }
 
     @Test func respectsOppositePoleDirections() {
@@ -42,20 +50,51 @@ struct TwoBoneIKSolverTests {
             midPosition: b,
             endPosition: c,
             targetPosition: target,
-            polePosition: SIMD3<Float>(0.2, 1.0, 0)
+            polePosition: SIMD3<Float>(0.2, 1.0, 0),
+            restBendDirection: SIMD3<Float>(0, 0, -1)
         )
         let downPole = TwoBoneIKSolver.solve(
             rootPosition: a,
             midPosition: b,
             endPosition: c,
             targetPosition: target,
-            polePosition: SIMD3<Float>(0.2, -1.0, 0)
+            polePosition: SIMD3<Float>(0.2, -1.0, 0),
+            restBendDirection: SIMD3<Float>(0, 0, -1)
         )
 
         #expect(upPole.solvedMidPosition.y > 0.15)
         #expect(downPole.solvedMidPosition.y < -0.15)
         #expect(vrikLength(upPole.solvedEndPosition - target) < 1e-3)
         #expect(vrikLength(downPole.solvedEndPosition - target) < 1e-3)
+    }
+
+    @Test func softReachMarginSmoothlyDampsNearFullExtension() {
+        let a = SIMD3<Float>(0, 1, 0)
+        let b = SIMD3<Float>(0.3, 1, 0)
+        let c = SIMD3<Float>(0.6, 1, 0)
+        let target = SIMD3<Float>(0.599, 1, 0)
+
+        let hard = TwoBoneIKSolver.solve(
+            rootPosition: a,
+            midPosition: b,
+            endPosition: c,
+            targetPosition: target,
+            polePosition: SIMD3<Float>(0.3, 1, -0.5),
+            softReachMargin: 0.0
+        )
+        let soft = TwoBoneIKSolver.solve(
+            rootPosition: a,
+            midPosition: b,
+            endPosition: c,
+            targetPosition: target,
+            polePosition: SIMD3<Float>(0.3, 1, -0.5),
+            softReachMargin: 0.04
+        )
+
+        let hardDist = vrikLength(hard.solvedEndPosition - a)
+        let softDist = vrikLength(soft.solvedEndPosition - a)
+        #expect(softDist < hardDist)
+        #expect(softDist > 0.57)
     }
 
     @Test func handlesOverextensionCollapseAndZeroWeightWithoutNaN() {
@@ -69,10 +108,11 @@ struct TwoBoneIKSolverTests {
             midPosition: b,
             endPosition: c,
             targetPosition: SIMD3<Float>(5.0, 1.0, 0.0),
-            polePosition: SIMD3<Float>(0.3, 0.5, -0.5)
+            polePosition: SIMD3<Float>(0.3, 0.5, -0.5),
+            softReachMargin: 0.02
         )
         #expect(far.solvedEndPosition.x.isFinite && far.solvedEndPosition.y.isFinite && far.solvedEndPosition.z.isFinite)
-        #expect(abs(vrikLength(far.solvedEndPosition - a) - 0.6) < 1e-2)
+        #expect(abs(vrikLength(far.solvedEndPosition - a) - 0.6) < 0.02)
 
         // Collapsed near root
         let near = TwoBoneIKSolver.solve(
