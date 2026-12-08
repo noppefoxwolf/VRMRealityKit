@@ -1049,7 +1049,7 @@ public enum VRMLoaderCore {
         return (shift1, toony1)
     }
 
-    private static func makeRangeMap(from degreeMap: VRM0DegreeMap?) -> VRMLookAtRangeMap {
+    private static func makeRangeMap(from degreeMap: VRM0DegreeMap?, defaultOutputScale: Float = 10) -> VRMLookAtRangeMap {
         var keyframes: [VRMCurveKeyframe]?
         if let curve = degreeMap?.curve, curve.count >= 8, curve.count % 4 == 0 {
             var parsed: [VRMCurveKeyframe] = []
@@ -1065,7 +1065,7 @@ public enum VRMLoaderCore {
         }
         return VRMLookAtRangeMap(
             inputMaxValue: degreeMap?.xRange ?? 90,
-            outputScale: degreeMap?.yRange ?? 10,
+            outputScale: degreeMap?.yRange ?? defaultOutputScale,
             curveKeyframes: keyframes
         )
     }
