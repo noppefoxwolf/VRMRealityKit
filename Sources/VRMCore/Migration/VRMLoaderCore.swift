@@ -879,57 +879,137 @@ public enum VRMLoaderCore {
         _ props: [VRM0MaterialProperty],
         gltf: GLTFDocument
     ) -> [VRMMaterial] {
-        gltf.materials.enumerated().map { idx, gltfMat in
+        // Precompute UniVRM-compatible renderQueueOffsetNumber mappings:
+        // Transparent -> [-9, 0], TransparentWithZWrite -> [0, +9], Opaque/Cutout -> 0.
+        var transparentQueues: Set<Int> = []
+        var transparentZWriteQueues: Set<Int> = []
+        for p in props {
+            if p.shader == "VRM/UnlitTransparentZWrite" {
+                let rq = (p.renderQueue ?? -1) >= 0 ? (p.renderQueue ?? 2501) : 2501
+                transparentZWriteQueues.insert(rq)
+            } else if p.shader == "VRM/MToon" {
+                let (alphaMode, zWrite) = resolveVRM0MToonBlendMode(p, fallbackAlphaMode: .opaque)
+                if alphaMode == .blend {
+                    if zWrite {
+                        let rq = (p.renderQueue ?? -1) >= 0 ? (p.renderQueue ?? 2501) : 2501
+                        transparentZWriteQueues.insert(rq)
+                    } else {
+                        let rq = (p.renderQueue ?? -1) >= 0 ? (p.renderQueue ?? 3000) : 3000
+                        transparentQueues.insert(rq)
+                    }
+                }
+            }
+        }
+        let sortedTransparent = transparentQueues.sorted()
+        let sortedTransparentZWrite = transparentZWriteQueues.sorted()
+        var transparentMap: [Int: Int] = [:]
+        for (i, rq) in sortedTransparent.enumerated() {
+            transparentMap[rq] = max(-9, i - (sortedTransparent.count - 1))
+        }
+        var transparentZWriteMap: [Int: Int] = [:]
+        for (i, rq) in sortedTransparentZWrite.enumerated() {
+            transparentZWriteMap[rq] = min(9, i)
+        }
+
+        return gltf.materials.enumerated().map { idx, gltfMat in
             guard idx < props.count else {
                 return convertVRM1Material(gltfMat)
             }
             let p = props[idx]
+
+            // VRM 0.x vectorProperties["_MainTex"] stores [offsetX, offsetY, scaleX, scaleY] (UniVRM MigrationMToonMaterial).
+            let mainTexST = p.vectorProperties["_MainTex"]
+            let uvScale: SIMD2<Float>
+            let uvOffset: SIMD2<Float>
+            if let st = mainTexST, st.count >= 4 {
+                uvScale = SIMD2<Float>(st[2], st[3])
+                uvOffset = SIMD2<Float>(st[0], 1.0 - st[1] - uvScale.y)
+            } else {
+                uvScale = SIMD2<Float>(1, 1)
+                uvOffset = .zero
+            }
+
+            if p.shader == "VRM/UnlitTransparentZWrite" {
+                // Per UniVRM MigrationUnlitTransparentZWriteMaterial, migrate to MToon 1.0 with transparentWithZWrite
+                // because KHR_materials_unlit does not support depth-writing transparency.
+                let linearColor: SIMD4<Float>
+                if let raw = p.vectorProperties["_Color"], raw.count >= 4 {
+                    linearColor = sRGBToLinear4(SIMD4<Float>(raw[0], raw[1], raw[2], raw[3]))
+                } else {
+                    linearColor = vec4(gltfMat.pbrMetallicRoughness?.baseColorFactor, default: SIMD4<Float>(1, 1, 1, 1))
+                }
+                let mainTexIdx = p.textureProperties["_MainTex"] ?? gltfMat.pbrMetallicRoughness?.baseColorTexture?.index
+                let cullMode = Int(p.floatProperties["_CullMode"] ?? 2)
+                let doubleSided = (cullMode == 0 || cullMode == 1) || gltfMat.doubleSided
+                let rqKey = (p.renderQueue ?? -1) >= 0 ? (p.renderQueue ?? 2501) : 2501
+                let rqOffset = transparentZWriteMap[rqKey] ?? 0
+                return .mtoon(VRMMToonMaterial(
+                    name: p.name ?? gltfMat.name,
+                    alphaMode: .blend,
+                    alphaCutoff: p.floatProperties["_Cutoff"] ?? gltfMat.alphaCutoff,
+                    doubleSided: doubleSided,
+                    transparentWithZWrite: true,
+                    renderQueueOffsetNumber: rqOffset,
+                    baseColorFactor: SIMD4<Float>(0, 0, 0, linearColor.w),
+                    baseColorTextureIndex: mainTexIdx,
+                    shadeColorFactor: .zero,
+                    shadeMultiplyTextureIndex: nil,
+                    shadingShiftFactor: 0.0,
+                    shadingToonyFactor: 0.9,
+                    giEqualizationFactor: 0.9,
+                    emissiveFactor: SIMD3<Float>(linearColor.x, linearColor.y, linearColor.z),
+                    emissiveTextureIndex: mainTexIdx,
+                    emissiveStrength: 1.0,
+                    matcapFactor: .zero,
+                    parametricRimColorFactor: .zero,
+                    rimLightingMixFactor: 1.0,
+                    outlineWidthMode: .none,
+                    outlineWidthFactor: 0.0,
+                    textureScale: uvScale,
+                    textureOffset: uvOffset
+                ))
+            }
+
             if p.shader == "VRM/UnlitTexture"
                 || p.shader == "VRM/UnlitCutout"
                 || p.shader == "VRM/UnlitTransparent"
-                || p.shader == "VRM/UnlitTransparentZWrite" {
+                || p.shader == "Unlit/Color"
+                || p.shader == "Unlit/Texture"
+                || p.shader == "Unlit/Transparent"
+                || p.shader == "Unlit/Transparent Cutout" {
                 let alphaMode: GLTFAlphaMode
-                let zWrite: Bool
                 switch p.shader {
-                case "VRM/UnlitCutout":
+                case "VRM/UnlitCutout", "Unlit/Transparent Cutout":
                     alphaMode = .mask
-                    zWrite = false
-                case "VRM/UnlitTransparent":
+                case "VRM/UnlitTransparent", "Unlit/Transparent":
                     alphaMode = .blend
-                    zWrite = false
-                case "VRM/UnlitTransparentZWrite":
-                    alphaMode = .blend
-                    zWrite = true
                 default:
                     alphaMode = .opaque
-                    zWrite = false
                 }
-                let baseColor = vec4(
-                    p.vectorProperties["_Color"],
-                    default: vec4(gltfMat.pbrMetallicRoughness?.baseColorFactor, default: SIMD4<Float>(1, 1, 1, 1))
-                )
-                let mainTexST = p.vectorProperties["_MainTex"]
-                let uvScale = (mainTexST != nil && mainTexST!.count >= 4) ? SIMD2<Float>(mainTexST![0], mainTexST![1]) : SIMD2<Float>(1, 1)
-                let uvOffset = (mainTexST != nil && mainTexST!.count >= 4)
-                    ? SIMD2<Float>(mainTexST![2], 1.0 - mainTexST![3] - uvScale.y)
-                    : .zero
+                let baseColor: SIMD4<Float>
+                if let raw = p.vectorProperties["_Color"], raw.count >= 4 {
+                    baseColor = sRGBToLinear4(SIMD4<Float>(raw[0], raw[1], raw[2], raw[3]))
+                } else {
+                    baseColor = vec4(gltfMat.pbrMetallicRoughness?.baseColorFactor, default: SIMD4<Float>(1, 1, 1, 1))
+                }
                 let cullMode = Int(p.floatProperties["_CullMode"] ?? 2)
                 return .unlit(VRMStandardMaterial(
                     name: p.name ?? gltfMat.name,
                     alphaMode: alphaMode,
                     alphaCutoff: p.floatProperties["_Cutoff"] ?? gltfMat.alphaCutoff,
-                    doubleSided: (cullMode == 0) || gltfMat.doubleSided,
+                    doubleSided: (cullMode == 0 || cullMode == 1) || gltfMat.doubleSided,
                     baseColorFactor: baseColor,
                     baseColorTextureIndex: p.textureProperties["_MainTex"] ?? gltfMat.pbrMetallicRoughness?.baseColorTexture?.index,
                     emissiveFactor: vec3(gltfMat.emissiveFactor, default: .zero),
                     emissiveTextureIndex: gltfMat.emissiveTexture?.index,
                     emissiveStrength: gltfMat.emissiveStrength,
                     isUnlit: true,
-                    transparentWithZWrite: zWrite,
+                    transparentWithZWrite: false,
                     textureScale: uvScale,
                     textureOffset: uvOffset
                 ))
             }
+
             guard p.shader == "VRM/MToon" else {
                 return convertVRM1Material(gltfMat)
             }
@@ -947,52 +1027,64 @@ public enum VRMLoaderCore {
                 outlineWidthFactor = (p.floatProperties["_OutlineWidth"] ?? 0.5) * 0.01
             case 2:
                 outlineMode = .screenCoordinates
-                outlineWidthFactor = (p.floatProperties["_OutlineWidth"] ?? 0.5) * 0.01
+                // VRM 0.x screenCoordinates width is % of half viewport height; VRM 1.0 uses full viewport height.
+                outlineWidthFactor = (p.floatProperties["_OutlineWidth"] ?? 0.5) * 0.005
             default:
                 outlineMode = .none
                 outlineWidthFactor = 0.0
             }
 
-            let renderType = p.tagMap["RenderType"] ?? "Opaque"
-            let alphaMode: GLTFAlphaMode
-            let transparentWithZWrite: Bool
-            switch renderType {
-            case "TransparentCutout":
-                alphaMode = .mask
-                transparentWithZWrite = false
-            case "Transparent":
-                alphaMode = .blend
-                transparentWithZWrite = (p.floatProperties["_ZWrite"] ?? 0) > 0.5
-            default:
-                alphaMode = gltfMat.alphaMode
-                transparentWithZWrite = false
-            }
+            let (alphaMode, transparentWithZWrite) = resolveVRM0MToonBlendMode(p, fallbackAlphaMode: gltfMat.alphaMode)
 
             let cullMode = Int(p.floatProperties["_CullMode"] ?? 2)
-            let doubleSided = (cullMode == 0) || gltfMat.doubleSided
+            let doubleSided = (cullMode == 0 || cullMode == 1) || gltfMat.doubleSided
 
-            let baseColor = vec4(p.vectorProperties["_Color"], default: vec4(gltfMat.pbrMetallicRoughness?.baseColorFactor, default: SIMD4<Float>(1, 1, 1, 1)))
-            let shadeColor = vec3(p.vectorProperties["_ShadeColor"], default: SIMD3<Float>(0.97, 0.81, 0.86))
-            let rimColor = vec3(p.vectorProperties["_RimColor"], default: .zero)
-            let outlineColor = vec3(p.vectorProperties["_OutlineColor"], default: .zero)
+            // VRM 0.x _Color, _ShadeColor, _RimColor, _OutlineColor are sRGB; _EmissionColor is Linear HDR.
+            let baseColor: SIMD4<Float>
+            if let raw = p.vectorProperties["_Color"], raw.count >= 4 {
+                baseColor = sRGBToLinear4(SIMD4<Float>(raw[0], raw[1], raw[2], raw[3]))
+            } else {
+                baseColor = vec4(gltfMat.pbrMetallicRoughness?.baseColorFactor, default: SIMD4<Float>(1, 1, 1, 1))
+            }
+            let shadeColor: SIMD3<Float>
+            if let raw = p.vectorProperties["_ShadeColor"], raw.count >= 3 {
+                shadeColor = sRGBToLinear3(SIMD3<Float>(raw[0], raw[1], raw[2]))
+            } else {
+                shadeColor = sRGBToLinear3(SIMD3<Float>(0.97, 0.81, 0.86))
+            }
+            let rimColor: SIMD3<Float>
+            if let raw = p.vectorProperties["_RimColor"], raw.count >= 3 {
+                rimColor = sRGBToLinear3(SIMD3<Float>(raw[0], raw[1], raw[2]))
+            } else {
+                rimColor = .zero
+            }
+            let outlineColor: SIMD3<Float>
+            if let raw = p.vectorProperties["_OutlineColor"], raw.count >= 3 {
+                outlineColor = sRGBToLinear3(SIMD3<Float>(raw[0], raw[1], raw[2]))
+            } else {
+                outlineColor = .zero
+            }
             let rawEmissive = vec3(p.vectorProperties["_EmissionColor"], default: vec3(gltfMat.emissiveFactor, default: .zero))
             let maxEmissive = max(rawEmissive.x, max(rawEmissive.y, rawEmissive.z))
             let emissiveStrength: Float = maxEmissive > 1.0 ? maxEmissive : gltfMat.emissiveStrength
             let emissiveColor: SIMD3<Float> = maxEmissive > 1.0 ? (rawEmissive / maxEmissive) : rawEmissive
 
-            let mainTexST = p.vectorProperties["_MainTex"]
-            let uvScale = (mainTexST != nil && mainTexST!.count >= 4) ? SIMD2<Float>(mainTexST![0], mainTexST![1]) : SIMD2<Float>(1, 1)
-            let uvOffset = (mainTexST != nil && mainTexST!.count >= 4)
-                ? SIMD2<Float>(mainTexST![2], 1.0 - mainTexST![3] - uvScale.y)
-                : .zero
-
-            let baseQueue: Int
-            switch alphaMode {
-            case .mask: baseQueue = 2450
-            case .blend: baseQueue = transparentWithZWrite ? 2501 : 3000
-            case .opaque: baseQueue = 2000
+            let rqOffset: Int
+            if alphaMode == .blend {
+                if transparentWithZWrite {
+                    let rqKey = (p.renderQueue ?? -1) >= 0 ? (p.renderQueue ?? 2501) : 2501
+                    rqOffset = transparentZWriteMap[rqKey] ?? 0
+                } else {
+                    let rqKey = (p.renderQueue ?? -1) >= 0 ? (p.renderQueue ?? 3000) : 3000
+                    rqOffset = transparentMap[rqKey] ?? 0
+                }
+            } else {
+                rqOffset = 0
             }
-            let rqOffset = (p.renderQueue ?? baseQueue) - baseQueue
+
+            let mainTexIdx = p.textureProperties["_MainTex"] ?? gltfMat.pbrMetallicRoughness?.baseColorTexture?.index
+            let matcapTexIdx = p.textureProperties["_SphereAdd"]
+            let giEq = min(max(1.0 - (p.floatProperties["_IndirectLightIntensity"] ?? 0.1), 0.0), 1.0)
 
             return .mtoon(VRMMToonMaterial(
                 name: p.name ?? gltfMat.name,
@@ -1002,22 +1094,24 @@ public enum VRMLoaderCore {
                 transparentWithZWrite: transparentWithZWrite,
                 renderQueueOffsetNumber: rqOffset,
                 baseColorFactor: baseColor,
-                baseColorTextureIndex: p.textureProperties["_MainTex"] ?? gltfMat.pbrMetallicRoughness?.baseColorTexture?.index,
+                baseColorTextureIndex: mainTexIdx,
                 shadeColorFactor: shadeColor,
-                shadeMultiplyTextureIndex: p.textureProperties["_ShadeTexture"],
+                // Per UniVRM MigrationMToonMaterial: fallback to _MainTex when _ShadeTexture is omitted.
+                shadeMultiplyTextureIndex: p.textureProperties["_ShadeTexture"] ?? mainTexIdx,
                 shadingShiftFactor: shadingShift1,
                 shadingToonyFactor: shadingToony1,
-                giEqualizationFactor: 1.0 - (p.floatProperties["_IndirectLightIntensity"] ?? 0.1),
+                giEqualizationFactor: giEq,
                 normalTextureIndex: p.textureProperties["_BumpMap"] ?? gltfMat.normalTexture?.index,
                 normalTextureScale: p.floatProperties["_BumpScale"] ?? 1.0,
                 emissiveFactor: emissiveColor,
                 emissiveTextureIndex: p.textureProperties["_EmissionMap"] ?? gltfMat.emissiveTexture?.index,
                 emissiveStrength: emissiveStrength,
-                matcapFactor: SIMD3<Float>(1, 1, 1),
-                matcapTextureIndex: p.textureProperties["_SphereAdd"],
+                matcapFactor: matcapTexIdx != nil ? SIMD3<Float>(1, 1, 1) : .zero,
+                matcapTextureIndex: matcapTexIdx,
                 parametricRimColorFactor: rimColor,
                 rimMultiplyTextureIndex: p.textureProperties["_RimTexture"],
-                rimLightingMixFactor: p.floatProperties["_RimLightingMix"] ?? 0.0,
+                // Per UniVRM MigrationMToonMaterial: MToon 1.0 applies rimLightingMix to both rim and MatCap.
+                rimLightingMixFactor: 1.0,
                 parametricRimFresnelPowerFactor: p.floatProperties["_RimFresnelPower"] ?? 1.0,
                 parametricRimLiftFactor: p.floatProperties["_RimLift"] ?? 0.0,
                 outlineWidthMode: outlineMode,
@@ -1033,6 +1127,48 @@ public enum VRMLoaderCore {
                 textureOffset: uvOffset
             ))
         }
+    }
+
+    private static func resolveVRM0MToonBlendMode(
+        _ p: VRM0MaterialProperty,
+        fallbackAlphaMode: GLTFAlphaMode
+    ) -> (alphaMode: GLTFAlphaMode, transparentWithZWrite: Bool) {
+        if let blendModeRaw = p.floatProperties["_BlendMode"] {
+            switch Int(blendModeRaw.rounded()) {
+            case 0: return (.opaque, false)
+            case 1: return (.mask, false)
+            case 2: return (.blend, false)
+            case 3: return (.blend, true)
+            default: break
+            }
+        }
+        switch p.tagMap["RenderType"] {
+        case "TransparentCutout":
+            return (.mask, false)
+        case "Transparent":
+            return (.blend, (p.floatProperties["_ZWrite"] ?? 0) > 0.5)
+        case "Opaque":
+            return (.opaque, false)
+        default:
+            return (fallbackAlphaMode, false)
+        }
+    }
+
+    /// IEC 61966-2-1 sRGB -> Linear RGB transfer function for VRM 0.x material colors.
+    public static func sRGBToLinear(_ c: Float) -> Float {
+        let clamped = max(c, 0.0)
+        if clamped <= 0.04045 {
+            return clamped / 12.92
+        }
+        return pow((clamped + 0.055) / 1.055, 2.4)
+    }
+
+    private static func sRGBToLinear3(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3<Float>(sRGBToLinear(v.x), sRGBToLinear(v.y), sRGBToLinear(v.z))
+    }
+
+    private static func sRGBToLinear4(_ v: SIMD4<Float>) -> SIMD4<Float> {
+        SIMD4<Float>(sRGBToLinear(v.x), sRGBToLinear(v.y), sRGBToLinear(v.z), v.w)
     }
 
     /// Exact algebraic migration from MToon 0.x (`_ShadeShift`, `_ShadeToony`) to MToon 1.0
