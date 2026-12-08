@@ -1,0 +1,18 @@
+Bundled Official VRM Sample Models — License Notices
+====================================================
+
+1. Seed-san (Seed-san.vrm)
+   Author / Copyright: VirtualCast, Inc.
+   Source: https://github.com/vrm-c/vrm-specification/tree/master/samples/Seed-san
+   License: VRM Public License 1.0 (https://vrm.dev/licenses/1.0/)
+   Credit: Seed-san model by VirtualCast, Inc.
+
+2. VRM1_Constraint_Twist_Sample (VRM1_Constraint_Twist_Sample.vrm)
+   Author / Copyright: (c) 2022 pixiv Inc.
+   Source: https://github.com/vrm-c/vrm-specification/tree/master/samples/VRM1_Constraint_Twist_Sample
+   License: VRM Public License 1.0 (https://vrm.dev/licenses/1.0/)
+
+3. VRMC_materials_mtoon_UV_Animation_Test (VRMC_materials_mtoon_UV_Animation_Test.vrm)
+   Author / Copyright: VRM Consortium
+   Source: https://github.com/vrm-c/vrm-specification/tree/master/samples/VRMC_materials_mtoon_UV_Animation_Test
+   License: VRM Public License 1.0 (https://vrm.dev/licenses/1.0/)

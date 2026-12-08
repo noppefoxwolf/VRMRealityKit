@@ -65,7 +65,7 @@ struct ContentView: View {
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
                         Button("Retry Sample") {
-                            Task { await viewModel.loadBundledSample() }
+                            Task { await viewModel.loadBundledSample(viewModel.selectedSample ?? .seedSan) }
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -74,51 +74,129 @@ struct ContentView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                 }
             }
-            .overlay(alignment: .bottomLeading) {
-                if let vrm = viewModel.vrm {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(vrm.meta.name)
-                            .font(.caption.bold())
-                        if !vrm.meta.authors.isEmpty {
-                            Text("by \(vrm.meta.authors.joined(separator: ", "))")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+            .overlay(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let vrm = viewModel.vrm {
+                        HStack(alignment: .center, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(vrm.meta.name)
+                                    .font(.caption.bold())
+                                Text(viewModel.diagnosticsSummary)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if !vrm.meta.authors.isEmpty {
+                                Text(vrm.meta.authors.joined(separator: ", "))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                    .padding()
+
+                    // Row 1: Camera presets & live motion toggles
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(CameraPreset.allCases) { preset in
+                                Button(preset.rawValue) {
+                                    viewModel.applyCameraPreset(preset)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+
+                            Divider()
+                                .frame(height: 18)
+
+                            Toggle("Idle", isOn: $viewModel.isAutoIdleEnabled)
+                                .toggleStyle(.button)
+                                .controlSize(.mini)
+                            Toggle("Blink", isOn: $viewModel.isAutoBlinkEnabled)
+                                .toggleStyle(.button)
+                                .controlSize(.mini)
+                            Toggle("Wind", isOn: $viewModel.isWindGustEnabled)
+                                .toggleStyle(.button)
+                                .controlSize(.mini)
+                        }
+                    }
+
+                    // Row 2: Quick expressions & poses
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(VRMViewerViewModel.quickEmotions, id: \.self) { emotion in
+                                Button {
+                                    viewModel.selectQuickEmotion(emotion)
+                                } label: {
+                                    Text(emotion.rawValue.capitalized)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(viewModel.activeQuickEmotion == emotion ? .accentColor : .secondary)
+                                .controlSize(.mini)
+                            }
+
+                            Divider()
+                                .frame(height: 18)
+
+                            ForEach(DemoPose.allCases) { pose in
+                                Button(pose.rawValue) {
+                                    viewModel.demoPose = pose
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(viewModel.demoPose == pose ? .indigo : .secondary)
+                                .controlSize(.mini)
+                            }
+                        }
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
             }
             .navigationTitle("VRMRealityKit")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showFileImporter = true
+                    Menu {
+                        Section("Bundled Samples") {
+                            ForEach(BundledSample.allCases) { sample in
+                                Button {
+                                    Task { await viewModel.loadBundledSample(sample) }
+                                } label: {
+                                    Label(
+                                        sample.displayName,
+                                        systemImage: viewModel.selectedSample == sample ? "checkmark" : "person.crop.square"
+                                    )
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            Label("Import .vrm File…", systemImage: "folder")
+                        }
                     } label: {
-                        Label("Open VRM", systemImage: "folder")
+                        Label("Models", systemImage: "person.2.crop.square.stack")
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        viewModel.resetCamera()
-                    } label: {
-                        Label("Reset Camera", systemImage: "camera.metering.center.weighted")
-                    }
-                    Button {
                         showControls = true
                     } label: {
-                        Label("Controls", systemImage: "slider.horizontal.3")
+                        Label("Inspector", systemImage: "slider.horizontal.3")
                     }
                 }
             }
             .sheet(isPresented: $showControls) {
                 ControlsSheetView(viewModel: viewModel)
-                    .presentationDetents([.medium, .large])
+                    .presentationDetents([.fraction(0.45), .large])
                     .presentationDragIndicator(.visible)
+                    .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.45)))
             }
             .fileImporter(
                 isPresented: $showFileImporter,
@@ -135,7 +213,15 @@ struct ContentView: View {
             }
             .task {
                 if viewModel.avatar == nil {
-                    await viewModel.loadBundledSample()
+                    await viewModel.loadBundledSample(.seedSan)
+                }
+            }
+            .task {
+                let start = Date()
+                while !Task.isCancelled {
+                    let elapsed = Float(Date().timeIntervalSince(start))
+                    viewModel.tickLiveDemos(elapsed: elapsed)
+                    try? await Task.sleep(for: .milliseconds(16))
                 }
             }
         }
@@ -168,7 +254,7 @@ struct ContentView: View {
                 }
                 let start = pinchStartDistance ?? 2.4
                 let scale = max(Float(value.magnification), 0.2)
-                viewModel.cameraDistance = min(max(start / scale, 0.6), 6.0)
+                viewModel.cameraDistance = min(max(start / scale, 0.45), 6.0)
                 viewModel.updateCameraTransform()
             }
             .onEnded { _ in
@@ -184,7 +270,7 @@ private struct ControlsSheetView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Pose & Camera") {
+                Section("Pose & View") {
                     Picker("Demo Pose", selection: $viewModel.demoPose) {
                         ForEach(DemoPose.allCases) { pose in
                             Text(pose.rawValue).tag(pose)
@@ -201,7 +287,7 @@ private struct ControlsSheetView: View {
                             }
                     }
 
-                    Picker("View Mode", selection: $viewModel.viewMode) {
+                    Picker("FirstPerson View Mode", selection: $viewModel.viewMode) {
                         Text("Third Person").tag(VRMComponent.ViewMode.thirdPerson)
                         Text("First Person").tag(VRMComponent.ViewMode.firstPerson)
                     }
@@ -237,7 +323,7 @@ private struct ControlsSheetView: View {
                     }
                 }
 
-                Section("LookAt") {
+                Section("LookAt (\(viewModel.lookAtModeLabel))") {
                     Toggle("Enable LookAt", isOn: $viewModel.isLookAtEnabled)
                     if viewModel.isLookAtEnabled {
                         VStack(alignment: .leading) {
@@ -255,6 +341,7 @@ private struct ControlsSheetView: View {
 
                 Section("SpringBone Physics") {
                     Toggle("Enable SpringBone", isOn: $viewModel.isSpringBoneEnabled)
+                    Toggle("Auto Wind Gust", isOn: $viewModel.isWindGustEnabled)
                     VStack(alignment: .leading) {
                         Text("Wind X: \(viewModel.windX, specifier: "%.2f")")
                             .font(.caption)
@@ -285,6 +372,11 @@ private struct ControlsSheetView: View {
                     Section("Model Info & License") {
                         LabeledContent("Name", value: vrm.meta.name)
                         LabeledContent("Format", value: viewModel.versionLabel)
+                        LabeledContent("LookAt Type", value: viewModel.lookAtModeLabel)
+                        LabeledContent("Humanoid Bones", value: "\(vrm.document.humanoid.humanBones.count)")
+                        LabeledContent("Expressions", value: "\(vrm.document.expressions.count)")
+                        LabeledContent("Spring Chains", value: "\(vrm.document.springBone.springs.count)")
+                        LabeledContent("Constraints", value: "\(vrm.document.nodeConstraints.count)")
                         if !vrm.meta.authors.isEmpty {
                             LabeledContent("Authors", value: vrm.meta.authors.joined(separator: ", "))
                         }
@@ -297,7 +389,7 @@ private struct ControlsSheetView: View {
                     }
                 }
             }
-            .navigationTitle("VRM Controls")
+            .navigationTitle("VRM Inspector")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

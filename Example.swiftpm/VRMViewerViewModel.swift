@@ -4,10 +4,44 @@ import RealityKit
 import simd
 import VRMRealityKit
 
+enum BundledSample: String, CaseIterable, Identifiable {
+    case seedSan = "Seed-san"
+    case constraintTwist = "VRM1_Constraint_Twist_Sample"
+    case uvAnimationTest = "VRMC_materials_mtoon_UV_Animation_Test"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .seedSan: "Seed-san (VRM 1.0)"
+        case .constraintTwist: "Twist Constraint Sample"
+        case .uvAnimationTest: "MToon UV Animation Test"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .seedSan: "PBR + MToon, SpringBone, Expr LookAt"
+        case .constraintTwist: "Roll/Aim Constraints, Bone LookAt"
+        case .uvAnimationTest: "MToon UV Scroll/Rotation Mask"
+        }
+    }
+}
+
+enum CameraPreset: String, CaseIterable, Identifiable {
+    case fullBody = "Body"
+    case face = "Face"
+    case side = "Side"
+    case back = "Back"
+
+    var id: String { rawValue }
+}
+
 enum DemoPose: String, CaseIterable, Identifiable {
     case relaxed = "Relaxed"
     case tPose = "T-Pose"
     case wave = "Wave"
+    case twist = "Twist"
 
     var id: String { rawValue }
 }
@@ -27,6 +61,7 @@ final class VRMViewerViewModel {
     private(set) var isLoading = false
     private(set) var errorMessage: String?
     private(set) var currentSourceName = "Seed-san.vrm"
+    var selectedSample: BundledSample? = .seedSan
     private var currentData: Data?
 
     var vrm: VRMComponent? { avatar?.vrm }
@@ -38,7 +73,35 @@ final class VRMViewerViewModel {
     var cameraDistance: Float = 2.4
     var cameraTargetY: Float = 1.0
 
+    // MARK: - Quick Live Verification Modes
+
+    var isAutoIdleEnabled = false {
+        didSet {
+            if !isAutoIdleEnabled {
+                applyDemoPose()
+            }
+        }
+    }
+    var isAutoBlinkEnabled = true {
+        didSet {
+            if !isAutoBlinkEnabled {
+                avatar?.vrmExpressions?[.blink] = expressionWeights[.blink] ?? 0
+            }
+        }
+    }
+    var isWindGustEnabled = false {
+        didSet {
+            if !isWindGustEnabled {
+                applySpringBone()
+            }
+        }
+    }
+
     // MARK: - Expressions
+
+    static let quickEmotions: [VRMExpressionPreset] = [
+        .neutral, .happy, .surprised, .relaxed, .sad, .angry,
+    ]
 
     static let editableExpressions: [VRMExpressionPreset] = [
         .happy, .angry, .sad, .relaxed, .surprised,
@@ -46,6 +109,7 @@ final class VRMViewerViewModel {
         .aa, .ih, .ou, .ee, .oh,
     ]
 
+    var activeQuickEmotion: VRMExpressionPreset = .neutral
     var expressionWeights: [VRMExpressionPreset: Float] = [:]
 
     // MARK: - LookAt
@@ -101,18 +165,18 @@ final class VRMViewerViewModel {
     private func setupLightingAndStage() {
         let keyLight = DirectionalLight()
         keyLight.light.color = .white
-        keyLight.light.intensity = 2200
+        keyLight.light.intensity = 2400
         keyLight.look(at: SIMD3<Float>(0, 1.0, 0), from: SIMD3<Float>(2.0, 3.0, 2.5), relativeTo: nil)
         sceneRoot.addChild(keyLight)
 
         let fillLight = DirectionalLight()
         fillLight.light.color = .white
-        fillLight.light.intensity = 900
+        fillLight.light.intensity = 1000
         fillLight.look(at: SIMD3<Float>(0, 1.0, 0), from: SIMD3<Float>(-2.0, 1.5, 1.5), relativeTo: nil)
         sceneRoot.addChild(fillLight)
 
         let stageMesh = MeshResource.generateCylinder(height: 0.012, radius: 0.75)
-        let stageMaterial = SimpleMaterial(color: .init(white: 0.88, alpha: 0.55), isMetallic: false)
+        let stageMaterial = SimpleMaterial(color: .init(white: 0.88, alpha: 0.45), isMetallic: false)
         let stageEntity = ModelEntity(mesh: stageMesh, materials: [stageMaterial])
         stageEntity.position = SIMD3<Float>(0, -0.006, 0)
         sceneRoot.addChild(stageEntity)
@@ -120,11 +184,11 @@ final class VRMViewerViewModel {
 
     // MARK: - Loading
 
-    func loadBundledSample() async {
-        guard let url = Bundle.main.url(forResource: "Seed-san", withExtension: "vrm")
-            ?? Bundle.main.url(forResource: "Seed-san", withExtension: "vrm")
+    func loadBundledSample(_ sample: BundledSample = .seedSan) async {
+        selectedSample = sample
+        guard let url = Bundle.main.url(forResource: sample.rawValue, withExtension: "vrm")
         else {
-            errorMessage = "Bundled Seed-san.vrm was not found in app resources."
+            errorMessage = "Bundled \(sample.rawValue).vrm was not found in app resources."
             return
         }
 
@@ -133,13 +197,14 @@ final class VRMViewerViewModel {
     }
 
     func loadImportedFile(from url: URL) async {
+        selectedSample = nil
         currentSourceName = url.lastPathComponent
         await loadFromFileURL(url, requiresSecurityScope: true)
     }
 
     func reloadWithCurrentOptions() async {
         guard let data = currentData else {
-            await loadBundledSample()
+            await loadBundledSample(selectedSample ?? .seedSan)
             return
         }
         await loadFromData(data)
@@ -199,36 +264,122 @@ final class VRMViewerViewModel {
         }
     }
 
+    // MARK: - Live Tick (Auto-Blink, Idle Sway, Wind Gust)
+
+    func tickLiveDemos(elapsed: Float) {
+        guard avatar != nil else { return }
+
+        if isAutoBlinkEnabled {
+            let cycle = elapsed.truncatingRemainder(dividingBy: 3.6)
+            let manualBlink = expressionWeights[.blink] ?? 0
+            let blinkWeight: Float
+            if cycle < 0.08 {
+                blinkWeight = cycle / 0.08
+            } else if cycle < 0.16 {
+                blinkWeight = 1.0 - (cycle - 0.08) / 0.08
+            } else {
+                blinkWeight = 0.0
+            }
+            avatar?.vrmExpressions?[.blink] = max(manualBlink, blinkWeight)
+        }
+
+        if isAutoIdleEnabled {
+            var pose = basePoseComponent(for: demoPose)
+            let sway = sin(elapsed * 1.4)
+            let breath = sin(elapsed * 2.2)
+            pose[normalized: .spine] = simd_quatf(angle: breath * 0.03, axis: SIMD3<Float>(1, 0, 0))
+            pose[normalized: .head] = simd_quatf(angle: sway * 0.16, axis: SIMD3<Float>(0, 1, 0))
+                * simd_quatf(angle: sin(elapsed * 0.9) * 0.06, axis: SIMD3<Float>(0, 0, 1))
+            if demoPose == .wave {
+                pose[normalized: .rightLowerArm] = simd_quatf(
+                    angle: -1.15 + sin(elapsed * 5.0) * 0.35,
+                    axis: SIMD3<Float>(0, 0, 1)
+                )
+            } else if demoPose == .twist {
+                pose[normalized: .rightLowerArm] = simd_quatf(
+                    angle: sin(elapsed * 2.4) * 1.1,
+                    axis: SIMD3<Float>(1, 0, 0)
+                )
+                pose[normalized: .leftLowerArm] = simd_quatf(
+                    angle: -sin(elapsed * 2.4) * 1.1,
+                    axis: SIMD3<Float>(1, 0, 0)
+                )
+            }
+            avatar?.vrmHumanoidPose = pose
+        }
+
+        if isWindGustEnabled {
+            let gustX = windX + sin(elapsed * 1.8) * 0.9 + cos(elapsed * 3.1) * 0.35
+            let gustZ = windZ + cos(elapsed * 1.3) * 0.45
+            avatar?.vrmSpringBone?.externalForce = SIMD3<Float>(gustX, 0, gustZ)
+        }
+    }
+
     // MARK: - ECS Component Controls
+
+    func selectQuickEmotion(_ preset: VRMExpressionPreset) {
+        activeQuickEmotion = preset
+        for emotion in Self.quickEmotions where emotion != .neutral {
+            expressionWeights[emotion] = 0
+            avatar?.vrmExpressions?[emotion] = 0
+        }
+        if preset != .neutral {
+            expressionWeights[preset] = 1.0
+            avatar?.vrmExpressions?[preset] = 1.0
+        }
+    }
 
     func setExpression(_ preset: VRMExpressionPreset, weight: Float) {
         expressionWeights[preset] = weight
         avatar?.vrmExpressions?[preset] = weight
+        if weight > 0.01 && Self.quickEmotions.contains(preset) {
+            activeQuickEmotion = preset
+        }
     }
 
     func resetExpressions() {
+        activeQuickEmotion = .neutral
         expressionWeights.removeAll()
         avatar?.vrmExpressions?.reset()
     }
 
     func resetSpringBones() {
+        isWindGustEnabled = false
         windX = 0
         windZ = 0
         applySpringBone()
         avatar?.vrmSpringBone?.reset()
     }
 
-    func resetCamera() {
-        cameraYaw = 0.0
-        cameraPitch = 0.08
-        cameraDistance = 2.4
-        cameraTargetY = 1.0
+    func applyCameraPreset(_ preset: CameraPreset) {
+        switch preset {
+        case .fullBody:
+            cameraYaw = 0.0
+            cameraPitch = 0.08
+            cameraDistance = 2.4
+            cameraTargetY = 1.0
+        case .face:
+            cameraYaw = 0.0
+            cameraPitch = 0.02
+            cameraDistance = 0.78
+            cameraTargetY = 1.38
+        case .side:
+            cameraYaw = Float.pi * 0.42
+            cameraPitch = 0.06
+            cameraDistance = 2.0
+            cameraTargetY = 1.05
+        case .back:
+            cameraYaw = Float.pi
+            cameraPitch = 0.08
+            cameraDistance = 2.1
+            cameraTargetY = 1.05
+        }
         updateCameraTransform()
     }
 
     func updateCameraTransform() {
         let clampedPitch = min(max(cameraPitch, -1.2), 1.2)
-        let clampedDistance = min(max(cameraDistance, 0.6), 6.0)
+        let clampedDistance = min(max(cameraDistance, 0.45), 6.0)
         let target = SIMD3<Float>(0, cameraTargetY, 0)
         let offset = SIMD3<Float>(
             sin(cameraYaw) * cos(clampedPitch),
@@ -263,9 +414,13 @@ final class VRMViewerViewModel {
     }
 
     private func applyDemoPose() {
+        avatar?.vrmHumanoidPose = basePoseComponent(for: demoPose)
+    }
+
+    private func basePoseComponent(for poseKind: DemoPose) -> VRMHumanoidPoseComponent {
         var pose = VRMHumanoidPoseComponent()
 
-        switch demoPose {
+        switch poseKind {
         case .tPose:
             break
         case .relaxed:
@@ -279,12 +434,17 @@ final class VRMViewerViewModel {
             pose[normalized: .rightUpperArm] = simd_quatf(angle: -0.55, axis: SIMD3<Float>(0, 0, 1))
             pose[normalized: .rightLowerArm] = simd_quatf(angle: -1.25, axis: SIMD3<Float>(0, 0, 1))
             pose[normalized: .head] = simd_quatf(angle: 0.12, axis: SIMD3<Float>(0, 0, 1))
+        case .twist:
+            pose[normalized: .leftUpperArm] = simd_quatf(angle: -0.35, axis: SIMD3<Float>(0, 0, 1))
+            pose[normalized: .rightUpperArm] = simd_quatf(angle: 0.35, axis: SIMD3<Float>(0, 0, 1))
+            pose[normalized: .leftLowerArm] = simd_quatf(angle: 0.95, axis: SIMD3<Float>(1, 0, 0))
+            pose[normalized: .rightLowerArm] = simd_quatf(angle: -0.95, axis: SIMD3<Float>(1, 0, 0))
         }
 
-        avatar?.vrmHumanoidPose = pose
+        return pose
     }
 
-    // MARK: - Formatting Helpers
+    // MARK: - Diagnostics & Formatting
 
     var versionLabel: String {
         guard let version = vrm?.version else { return "—" }
@@ -292,5 +452,22 @@ final class VRMViewerViewModel {
         case .vrm0(let spec): return "VRM 0.x (\(spec))"
         case .vrm1(let spec): return "VRM 1.0 (\(spec))"
         }
+    }
+
+    var lookAtModeLabel: String {
+        guard let lookAt = vrm?.document.lookAt else { return "—" }
+        switch lookAt.type {
+        case .bone: return "Bone"
+        case .expression: return "Expression"
+        }
+    }
+
+    var diagnosticsSummary: String {
+        guard let doc = vrm?.document else { return "" }
+        let bones = doc.humanoid.humanBones.count
+        let exprs = doc.expressions.count
+        let springs = doc.springBone.springs.count
+        let constraints = doc.nodeConstraints.count
+        return "\(versionLabel) • Bones \(bones) • Expr \(exprs) • Springs \(springs) • Constraints \(constraints)"
     }
 }
