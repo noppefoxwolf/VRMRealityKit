@@ -81,24 +81,28 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     constexpr sampler clampSampler(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
     constexpr sampler nearestClamp(coord::normalized, address::clamp_to_edge, filter::nearest);
 
-    // Decode 16x1 single-channel-safe control texture (key light + 16-bit exact UV transform + baseAlpha + opaque)
+    // Decode 20x1 single-channel-safe control texture (key light + UV transform + alpha/opaque + normalScale + emissiveStrength + rimLightingMix)
     auto ctrlTex = params.textures().metallic();
-    float ctrlLx   = float(ctrlTex.sample(nearestClamp, float2( 0.5f / 16.0f, 0.5f)).r);
-    float ctrlLy   = float(ctrlTex.sample(nearestClamp, float2( 1.5f / 16.0f, 0.5f)).r);
-    float ctrlLz   = float(ctrlTex.sample(nearestClamp, float2( 2.5f / 16.0f, 0.5f)).r);
-    float ctrlCr   = float(ctrlTex.sample(nearestClamp, float2( 3.5f / 16.0f, 0.5f)).r);
-    float ctrlCg   = float(ctrlTex.sample(nearestClamp, float2( 4.5f / 16.0f, 0.5f)).r);
-    float ctrlCb   = float(ctrlTex.sample(nearestClamp, float2( 5.5f / 16.0f, 0.5f)).r);
-    float sxHi     = round(float(ctrlTex.sample(nearestClamp, float2( 6.5f / 16.0f, 0.5f)).r) * 255.0f);
-    float sxLo     = round(float(ctrlTex.sample(nearestClamp, float2( 7.5f / 16.0f, 0.5f)).r) * 255.0f);
-    float syHi     = round(float(ctrlTex.sample(nearestClamp, float2( 8.5f / 16.0f, 0.5f)).r) * 255.0f);
-    float syLo     = round(float(ctrlTex.sample(nearestClamp, float2( 9.5f / 16.0f, 0.5f)).r) * 255.0f);
-    float oxHi     = round(float(ctrlTex.sample(nearestClamp, float2(10.5f / 16.0f, 0.5f)).r) * 255.0f);
-    float oxLo     = round(float(ctrlTex.sample(nearestClamp, float2(11.5f / 16.0f, 0.5f)).r) * 255.0f);
-    float oyHi     = round(float(ctrlTex.sample(nearestClamp, float2(12.5f / 16.0f, 0.5f)).r) * 255.0f);
-    float oyLo     = round(float(ctrlTex.sample(nearestClamp, float2(13.5f / 16.0f, 0.5f)).r) * 255.0f);
-    float baseAlpha = float(ctrlTex.sample(nearestClamp, float2(14.5f / 16.0f, 0.5f)).r);
-    bool isOpaque   = float(ctrlTex.sample(nearestClamp, float2(15.5f / 16.0f, 0.5f)).r) > 0.5f;
+    constexpr float ctrlW = 20.0f;
+    float ctrlLx        = float(ctrlTex.sample(nearestClamp, float2( 0.5f / ctrlW, 0.5f)).r);
+    float ctrlLy        = float(ctrlTex.sample(nearestClamp, float2( 1.5f / ctrlW, 0.5f)).r);
+    float ctrlLz        = float(ctrlTex.sample(nearestClamp, float2( 2.5f / ctrlW, 0.5f)).r);
+    float ctrlCr        = float(ctrlTex.sample(nearestClamp, float2( 3.5f / ctrlW, 0.5f)).r);
+    float ctrlCg        = float(ctrlTex.sample(nearestClamp, float2( 4.5f / ctrlW, 0.5f)).r);
+    float ctrlCb        = float(ctrlTex.sample(nearestClamp, float2( 5.5f / ctrlW, 0.5f)).r);
+    float sxHi          = round(float(ctrlTex.sample(nearestClamp, float2( 6.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float sxLo          = round(float(ctrlTex.sample(nearestClamp, float2( 7.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float syHi          = round(float(ctrlTex.sample(nearestClamp, float2( 8.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float syLo          = round(float(ctrlTex.sample(nearestClamp, float2( 9.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float oxHi          = round(float(ctrlTex.sample(nearestClamp, float2(10.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float oxLo          = round(float(ctrlTex.sample(nearestClamp, float2(11.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float oyHi          = round(float(ctrlTex.sample(nearestClamp, float2(12.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float oyLo          = round(float(ctrlTex.sample(nearestClamp, float2(13.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float baseAlpha     = float(ctrlTex.sample(nearestClamp, float2(14.5f / ctrlW, 0.5f)).r);
+    bool isOpaque       = float(ctrlTex.sample(nearestClamp, float2(15.5f / ctrlW, 0.5f)).r) > 0.5f;
+    float normalScale   = float(ctrlTex.sample(nearestClamp, float2(16.5f / ctrlW, 0.5f)).r) * 4.0f;
+    float emissiveStr   = max(float(ctrlTex.sample(nearestClamp, float2(17.5f / ctrlW, 0.5f)).r) * 16.0f, 0.0f);
+    float rimLightMix   = clamp(float(ctrlTex.sample(nearestClamp, float2(18.5f / ctrlW, 0.5f)).r), 0.0f, 1.0f);
 
     float2 uvScale = float2(
         ((sxHi * 256.0f + sxLo) / 65536.0f) * 4.0f,
@@ -148,8 +152,9 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     half4 shadeSample = params.textures().custom().sample(texSampler, uv);
     float3 shadeColor = float3(shadeSample.rgb);
 
-    // 2. Normal (with optional tangent-space normal map + doubleSided back-face flip) & View vectors
-    float3 geomN = normalize(params.geometry().normal());
+    // 2. Normal (with zero-length guard + optional tangent-space normal map + doubleSided back-face flip) & View vectors
+    float3 rawGeomN = params.geometry().normal();
+    float3 geomN = (length(rawGeomN) > 1e-5f) ? normalize(rawGeomN) : float3(0.0f, 1.0f, 0.0f);
     float3 N = geomN;
     half4 normalSample = params.textures().normal().sample(texSampler, uv);
     if (length(float3(normalSample.rgb)) > 0.01f) {
@@ -157,13 +162,15 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
         float3 rawB = params.geometry().bitangent();
         if (length(rawT) > 1e-4f && length(rawB) > 1e-4f) {
             float3 tsN = float3(normalSample.rgb) * 2.0f - 1.0f;
+            tsN.xy *= normalScale;
             float3 perturbed = tsN.x * normalize(rawT) + tsN.y * normalize(rawB) + tsN.z * geomN;
             if (length(perturbed) > 1e-4f) {
                 N = normalize(perturbed);
             }
         }
     }
-    float3 V = normalize(params.geometry().view_direction());
+    float3 rawV = params.geometry().view_direction();
+    float3 V = (length(rawV) > 1e-5f) ? normalize(rawV) : float3(0.0f, 0.0f, 1.0f);
     if (dot(geomN, V) < 0.0f) {
         N = -N;
     }
@@ -188,17 +195,17 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     float3 matcapRGB = float3(matcapSample.rgb);
 
     float rimLift = float(params.material_constants().metallic_scale());
-    float rimLightingMix = clamp(float(params.material_constants().opacity_threshold()), 0.0f, 1.0f);
     float ndotv = saturate(dot(N, V));
     float rimFactor = pow(saturate(1.0f - ndotv + rimLift), rimFresnelPower);
     half4 rimTex = params.textures().roughness().sample(texSampler, uv);
-    float3 rimLightTint = mix(float3(1.0f), toonRGB, rimLightingMix);
+    // Per VRMC_materials_mtoon-1.0: rimLightingMix blends with lighting irradiance, not albedo-multiplied toonRGB
+    float3 rimLightTint = mix(float3(1.0f), lightColor, rimLightMix);
     float3 rimRGB = (matcapRGB + float3(rimTex.rgb) * rimFactor) * rimLightTint;
 
-    // 5. Emissive
+    // 5. Emissive (with HDR emissiveStrength)
     float3 emissiveFactor = float3(params.material_constants().emissive_color());
     float3 emissiveTex = float3(params.textures().emissive_color().sample(texSampler, uv).rgb);
-    float3 emissive = emissiveTex * emissiveFactor;
+    float3 emissive = emissiveTex * emissiveFactor * emissiveStr;
 
     float3 finalRGB = toonRGB + rimRGB + emissive;
     params.surface().set_emissive_color(half3(finalRGB));
@@ -224,8 +231,9 @@ void mtoonOutlineGeometryModifier(realitykit::geometry_parameters params) {
 
     if (mode > 1.5f) {
         float4 viewPos = params.uniforms().model_to_view() * float4(params.geometry().model_position(), 1.0f);
-        float dist = max(length(viewPos.xyz), 0.1f);
-        extrusion = (width * dist) / modelScale;
+        float projScaleY = max(abs(params.uniforms().view_to_projection()[1][1]), 1e-4f);
+        float depth = max(abs(viewPos.z), 0.1f);
+        extrusion = (width * depth * 2.0f / projScaleY) / modelScale;
     }
 
     params.geometry().set_model_position_offset(normal * extrusion);
@@ -235,8 +243,39 @@ void mtoonOutlineGeometryModifier(realitykit::geometry_parameters params) {
 [[visible]]
 void mtoonOutlineSurfaceShader(realitykit::surface_parameters params) {
     constexpr sampler texSampler(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
+    constexpr sampler nearestClamp(coord::normalized, address::clamp_to_edge, filter::nearest);
+
+    auto ctrlTex = params.textures().metallic();
+    constexpr float ctrlW = 20.0f;
+    float ctrlCr    = float(ctrlTex.sample(nearestClamp, float2( 3.5f / ctrlW, 0.5f)).r);
+    float ctrlCg    = float(ctrlTex.sample(nearestClamp, float2( 4.5f / ctrlW, 0.5f)).r);
+    float ctrlCb    = float(ctrlTex.sample(nearestClamp, float2( 5.5f / ctrlW, 0.5f)).r);
+    float sxHi      = round(float(ctrlTex.sample(nearestClamp, float2( 6.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float sxLo      = round(float(ctrlTex.sample(nearestClamp, float2( 7.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float syHi      = round(float(ctrlTex.sample(nearestClamp, float2( 8.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float syLo      = round(float(ctrlTex.sample(nearestClamp, float2( 9.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float oxHi      = round(float(ctrlTex.sample(nearestClamp, float2(10.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float oxLo      = round(float(ctrlTex.sample(nearestClamp, float2(11.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float oyHi      = round(float(ctrlTex.sample(nearestClamp, float2(12.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float oyLo      = round(float(ctrlTex.sample(nearestClamp, float2(13.5f / ctrlW, 0.5f)).r) * 255.0f);
+    float baseAlpha = float(ctrlTex.sample(nearestClamp, float2(14.5f / ctrlW, 0.5f)).r);
+    bool isOpaque   = float(ctrlTex.sample(nearestClamp, float2(15.5f / ctrlW, 0.5f)).r) > 0.5f;
+
+    float2 uvScale = float2(
+        ((sxHi * 256.0f + sxLo) / 65536.0f) * 4.0f,
+        ((syHi * 256.0f + syLo) / 65536.0f) * 4.0f
+    );
+    if (uvScale.x < 1e-4f && uvScale.y < 1e-4f) {
+        uvScale = float2(1.0f, 1.0f);
+    }
+    float2 uvOffset = float2(
+        (((oxHi * 256.0f + oxLo) / 65536.0f) - 0.5f) * 4.0f,
+        (((oyHi * 256.0f + oyLo) / 65536.0f) - 0.5f) * 4.0f
+    );
+
     float2 rawUV = params.geometry().uv0();
-    float2 uv = float2(rawUV.x, 1.0f - rawUV.y);
+    float2 gltfUV = float2(rawUV.x, 1.0f - rawUV.y);
+    float2 uv = gltfUV * uvScale + uvOffset;
 
     float4 customVal = params.uniforms().custom_parameter();
     float lightingMix = clamp(customVal.z, 0.0f, 1.0f);
@@ -244,14 +283,16 @@ void mtoonOutlineSurfaceShader(realitykit::surface_parameters params) {
 
     half4 baseSample = params.textures().base_color().sample(texSampler, uv);
     float3 baseTint = float3(params.material_constants().base_color_tint());
-    float4 litColor = float4(float3(baseSample.rgb) * baseTint, float(baseSample.a));
+    float effectiveAlpha = isOpaque ? 1.0f : (float(baseSample.a) * baseAlpha);
+    float4 litColor = float4(float3(baseSample.rgb) * baseTint, effectiveAlpha);
     if (alphaCutoff >= 0.0f && litColor.a < alphaCutoff) {
         discard_fragment();
     }
 
+    float3 lightColor = float3(ctrlCr, ctrlCg, ctrlCb) * 2.0f;
     half4 outlineSample = params.textures().custom().sample(texSampler, uv);
-    float3 finalOutline = mix(float3(outlineSample.rgb), float3(outlineSample.rgb) * litColor.rgb, lightingMix);
+    float3 finalOutline = mix(float3(outlineSample.rgb), float3(outlineSample.rgb) * litColor.rgb * lightColor, lightingMix);
     params.surface().set_emissive_color(half3(finalOutline));
-    params.surface().set_opacity(half(litColor.a));
+    params.surface().set_opacity(half(isOpaque ? 1.0f : litColor.a));
 }
 #endif

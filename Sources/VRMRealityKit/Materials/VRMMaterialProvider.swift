@@ -276,30 +276,62 @@ public final class VRMTextureCache {
         #if canImport(CoreGraphics)
         let width = sourceImage.width
         let height = sourceImage.height
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
-        guard let ctx = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo.rawValue
-        ) else {
+        let drawn: Bool = rgba.withUnsafeMutableBytes { ptr in
+            guard let ctx = CGContext(
+                data: ptr.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo.rawValue
+            ) else { return false }
+            ctx.draw(sourceImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else {
             return texture(at: gltfTextureIndex, semantic: .color)
         }
-        let rect = CGRect(x: 0, y: 0, width: width, height: height)
-        ctx.draw(sourceImage, in: rect)
-        ctx.setBlendMode(.multiply)
-        ctx.setFillColor(
-            red: CGFloat(VRMDefaultMaterialProvider.linearToSRGB(factor.x)),
-            green: CGFloat(VRMDefaultMaterialProvider.linearToSRGB(factor.y)),
-            blue: CGFloat(VRMDefaultMaterialProvider.linearToSRGB(factor.z)),
-            alpha: 1.0
-        )
-        ctx.fill(rect)
-        guard let tinted = ctx.makeImage(),
+        let pixelCount = width * height
+        for i in 0..<pixelCount {
+            let p = i * 4
+            let aByte = rgba[p + 3]
+            if aByte == 0 {
+                rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0
+                continue
+            }
+            let a = Float(aByte) / 255.0
+            let invA = 1.0 / a
+            let sr = min(Float(rgba[p]) / 255.0 * invA, 1.0)
+            let sg = min(Float(rgba[p + 1]) / 255.0 * invA, 1.0)
+            let sb = min(Float(rgba[p + 2]) / 255.0 * invA, 1.0)
+            let lr = VRMLoaderCore.sRGBToLinear(sr) * factor.x
+            let lg = VRMLoaderCore.sRGBToLinear(sg) * factor.y
+            let lb = VRMLoaderCore.sRGBToLinear(sb) * factor.z
+            let or = VRMDefaultMaterialProvider.linearToSRGB(min(max(lr, 0.0), 1.0)) * a
+            let og = VRMDefaultMaterialProvider.linearToSRGB(min(max(lg, 0.0), 1.0)) * a
+            let ob = VRMDefaultMaterialProvider.linearToSRGB(min(max(lb, 0.0), 1.0)) * a
+            rgba[p] = UInt8(clamping: Int((or * 255.0).rounded()))
+            rgba[p + 1] = UInt8(clamping: Int((og * 255.0).rounded()))
+            rgba[p + 2] = UInt8(clamping: Int((ob * 255.0).rounded()))
+        }
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
+              let tinted = CGImage(
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: width * 4,
+                  space: colorSpace,
+                  bitmapInfo: bitmapInfo,
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: true,
+                  intent: .defaultIntent
+              ),
               let resource = try? TextureResource(image: tinted, options: .init(semantic: .color)) else {
             return texture(at: gltfTextureIndex, semantic: .color)
         }
@@ -494,13 +526,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             } else {
                 material.baseColor = CustomMaterial.BaseColor(tint: baseTint)
             }
-            if mtoon.textureScale != SIMD2<Float>(1, 1) || mtoon.textureOffset != .zero || mtoon.textureRotation != 0 {
-                material.textureCoordinateTransform = MaterialParameterTypes.TextureCoordinateTransform(
-                    offset: mtoon.textureOffset,
-                    scale: mtoon.textureScale,
-                    rotation: mtoon.textureRotation
-                )
-            }
+            // UV scale/offset are applied once inside MToon.metal via the control texture (avoiding double transform).
 
             if let normalTex = textures.texture(at: mtoon.normalTextureIndex, semantic: .raw) {
                 material.normal = CustomMaterial.Normal(texture: .init(normalTex))
@@ -508,9 +534,8 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                 material.normal = CustomMaterial.Normal(texture: .init(zeroNormal))
             }
 
-            // Emissive: always set emissiveColor factor so unbound emissive textures don't wash out to white
-            let emissiveRGB = mtoon.emissiveFactor * mtoon.emissiveStrength
-            let emissiveColor = Self.colorFromSIMD4(SIMD4<Float>(emissiveRGB.x, emissiveRGB.y, emissiveRGB.z, 1.0))
+            // Emissive: keep emissiveColor in [0, 1]; HDR emissiveStrength is passed via control texture
+            let emissiveColor = Self.colorFromSIMD4(SIMD4<Float>(mtoon.emissiveFactor.x, mtoon.emissiveFactor.y, mtoon.emissiveFactor.z, 1.0))
             if let emissiveTex = textures.texture(at: mtoon.emissiveTextureIndex, semantic: .color) {
                 material.emissiveColor = CustomMaterial.EmissiveColor(color: emissiveColor, texture: .init(emissiveTex))
             } else {
@@ -583,7 +608,6 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             material.metallic = CustomMaterial.Metallic(scale: mtoon.parametricRimLiftFactor)
             material.clearcoat = CustomMaterial.Clearcoat(scale: mtoon.uvAnimationScrollYSpeedFactor)
             material.clearcoatRoughness = CustomMaterial.ClearcoatRoughness(scale: mtoon.uvAnimationRotationSpeedFactor)
-            material.opacityThreshold = mtoon.rimLightingMixFactor
             VRMMaterialRuntimeUpdater.applyMToonControl(
                 direction: VRMLightingComponent.defaultLightDirection,
                 color: SIMD3<Float>(1, 1, 1),
@@ -591,6 +615,9 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                 uvOffset: mtoon.textureOffset,
                 baseAlpha: mtoon.baseColorFactor.w,
                 isOpaque: mtoon.alphaMode == .opaque,
+                normalScale: mtoon.normalTextureScale,
+                emissiveStrength: mtoon.emissiveStrength,
+                rimLightingMix: mtoon.rimLightingMixFactor,
                 to: &material
             )
 
@@ -629,6 +656,18 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                 if mtoon.alphaMode == .blend {
                     outline.blending = .transparent(opacity: .init(floatLiteral: mtoon.baseColorFactor.w))
                 }
+                VRMMaterialRuntimeUpdater.applyMToonControl(
+                    direction: VRMLightingComponent.defaultLightDirection,
+                    color: SIMD3<Float>(1, 1, 1),
+                    uvScale: mtoon.textureScale,
+                    uvOffset: mtoon.textureOffset,
+                    baseAlpha: mtoon.baseColorFactor.w,
+                    isOpaque: mtoon.alphaMode == .opaque,
+                    normalScale: mtoon.normalTextureScale,
+                    emissiveStrength: mtoon.emissiveStrength,
+                    rimLightingMix: mtoon.rimLightingMixFactor,
+                    to: &outline
+                )
                 outline.writesDepth = (mtoon.alphaMode != .blend) || mtoon.transparentWithZWrite
                 outlineMaterial = outline
             }
@@ -850,7 +889,22 @@ enum VRMMaterialRuntimeUpdater {
             }
 
             if hasColor {
-                custom.baseColor.tint = VRMDefaultMaterialProvider.colorFromSIMD4(baseColor + colorDelta)
+                let updatedColor = baseColor + colorDelta
+                custom.baseColor.tint = VRMDefaultMaterialProvider.colorFromSIMD4(updatedColor)
+                if let mtoon = mtoonRef {
+                    applyMToonControl(
+                        direction: VRMLightingComponent.defaultLightDirection,
+                        color: SIMD3<Float>(1, 1, 1),
+                        uvScale: mtoon.textureScale,
+                        uvOffset: mtoon.textureOffset,
+                        baseAlpha: updatedColor.w,
+                        isOpaque: mtoon.alphaMode == .opaque,
+                        normalScale: mtoon.normalTextureScale,
+                        emissiveStrength: mtoon.emissiveStrength,
+                        rimLightingMix: mtoon.rimLightingMixFactor,
+                        to: &custom
+                    )
+                }
             }
             if hasEmissive {
                 let c = baseEmissive + emissiveDelta
@@ -924,6 +978,9 @@ enum VRMMaterialRuntimeUpdater {
         let baseRotation: Float
         let baseAlpha: Float
         let isOpaque: Bool
+        let normalScale: Float
+        let emissiveStrength: Float
+        let rimLightingMix: Float
         switch baseMaterial {
         case .mtoon(let m):
             baseScale = m.textureScale
@@ -931,12 +988,18 @@ enum VRMMaterialRuntimeUpdater {
             baseRotation = m.textureRotation
             baseAlpha = m.baseColorFactor.w
             isOpaque = (m.alphaMode == .opaque)
+            normalScale = m.normalTextureScale
+            emissiveStrength = m.emissiveStrength
+            rimLightingMix = m.rimLightingMixFactor
         case .pbr(let s), .unlit(let s):
             baseScale = s.textureScale
             baseOffset = s.textureOffset
             baseRotation = s.textureRotation
             baseAlpha = s.baseColorFactor.w
             isOpaque = (s.alphaMode == .opaque)
+            normalScale = s.normalTextureScale
+            emissiveStrength = s.emissiveStrength
+            rimLightingMix = 1.0
         }
         let composedScale = SIMD2<Float>(baseScale.x * transform.scale.x, baseScale.y * transform.scale.y)
         let composedOffset = baseOffset + transform.offset
@@ -950,6 +1013,9 @@ enum VRMMaterialRuntimeUpdater {
                 uvOffset: composedOffset,
                 baseAlpha: baseAlpha,
                 isOpaque: isOpaque,
+                normalScale: normalScale,
+                emissiveStrength: emissiveStrength,
+                rimLightingMix: rimLightingMix,
                 to: &custom
             )
             return custom
@@ -980,7 +1046,10 @@ enum VRMMaterialRuntimeUpdater {
         uvScale: SIMD2<Float>,
         uvOffset: SIMD2<Float>,
         baseAlpha: Float,
-        isOpaque: Bool
+        isOpaque: Bool,
+        normalScale: Float = 1.0,
+        emissiveStrength: Float = 1.0,
+        rimLightingMix: Float = 1.0
     ) -> TextureResource? {
         let len = simd_length(direction)
         let dir = len > 1e-5 ? (direction / len) : VRMLightingComponent.defaultLightDirection
@@ -1009,6 +1078,10 @@ enum VRMMaterialRuntimeUpdater {
             oyHi, oyLo,
             toByte(baseAlpha),
             isOpaque ? 255 : 0,
+            toByte(normalScale * 0.25),
+            toByte(emissiveStrength / 16.0),
+            toByte(rimLightingMix),
+            0,
         ]
         var bytes: [UInt8] = []
         bytes.reserveCapacity(scalars.count * 4)
@@ -1045,6 +1118,9 @@ enum VRMMaterialRuntimeUpdater {
         uvOffset: SIMD2<Float>,
         baseAlpha: Float,
         isOpaque: Bool,
+        normalScale: Float = 1.0,
+        emissiveStrength: Float = 1.0,
+        rimLightingMix: Float = 1.0,
         to material: inout CustomMaterial
     ) {
         guard let tex = makeMToonControlTexture(
@@ -1053,7 +1129,10 @@ enum VRMMaterialRuntimeUpdater {
             uvScale: uvScale,
             uvOffset: uvOffset,
             baseAlpha: baseAlpha,
-            isOpaque: isOpaque
+            isOpaque: isOpaque,
+            normalScale: normalScale,
+            emissiveStrength: emissiveStrength,
+            rimLightingMix: rimLightingMix
         ) else { return }
         material.metallic = CustomMaterial.Metallic(
             scale: material.metallic.scale,
@@ -1076,6 +1155,9 @@ enum VRMMaterialRuntimeUpdater {
                 uvOffset: m.textureOffset,
                 baseAlpha: m.baseColorFactor.w,
                 isOpaque: m.alphaMode == .opaque,
+                normalScale: m.normalTextureScale,
+                emissiveStrength: m.emissiveStrength,
+                rimLightingMix: m.rimLightingMixFactor,
                 to: &custom
             )
         }

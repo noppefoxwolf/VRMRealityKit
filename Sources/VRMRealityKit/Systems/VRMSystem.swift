@@ -516,7 +516,7 @@ final class VRMRuntimeState {
 
         for i in materialBindings.indices {
             let role = materialBindings[i].role
-            guard role == .primary || role == .firstPersonHead else { continue }
+            guard role == .primary || role == .firstPersonHead || role == .primaryOutline || role == .firstPersonHeadOutline else { continue }
             var updatedBase = materialBindings[i].baseMaterials
             var changed = false
             for (slotIdx, matIdx) in materialBindings[i].materialIndices.enumerated() {
@@ -783,14 +783,18 @@ public final class VRMSystem: System {
             let cgColor = lightComp.color.cgColor
             if let comps = cgColor.components {
                 if comps.count >= 3 {
-                    rgb = SIMD3<Float>(Float(comps[0]), Float(comps[1]), Float(comps[2]))
+                    rgb = SIMD3<Float>(
+                        VRMLoaderCore.sRGBToLinear(Float(comps[0])),
+                        VRMLoaderCore.sRGBToLinear(Float(comps[1])),
+                        VRMLoaderCore.sRGBToLinear(Float(comps[2]))
+                    )
                 } else if comps.count >= 1 {
-                    let g = Float(comps[0])
+                    let g = VRMLoaderCore.sRGBToLinear(Float(comps[0]))
                     rgb = SIMD3<Float>(g, g, g)
                 }
             }
             // RealityKit default DirectionalLightComponent.intensity is ~2145.7 lux
-            let intensityScale = min(max(lightComp.intensity / 2145.7078, 0.15), 1.5)
+            let intensityScale = min(max(lightComp.intensity / 2145.7078, 0.0), 2.0)
             return VRMResolvedLighting(direction: dir, color: rgb * intensityScale)
         }
         return nil
