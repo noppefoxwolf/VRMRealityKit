@@ -41,4 +41,39 @@ struct VRMFirstPersonSplitterTests {
         #expect(split.headIndices == [3, 4, 5])
         #expect(split.needsSplit == true)
     }
+
+    @Test func splitsTrianglesUsingSecondary8BoneInfluences() {
+        let skinJoints = [0, 1, 2] // node 2 is head
+        let headNodes: Set<Int> = [2]
+        let j0: [SIMD4<UInt16>] = [SIMD4(0, 0, 0, 0), SIMD4(0, 0, 0, 0), SIMD4(0, 0, 0, 0)]
+        let w0: [SIMD4<Float>] = [SIMD4(0.8, 0, 0, 0), SIMD4(1, 0, 0, 0), SIMD4(1, 0, 0, 0)]
+        let j1: [SIMD4<UInt16>] = [SIMD4(2, 0, 0, 0), SIMD4(0, 0, 0, 0), SIMD4(0, 0, 0, 0)]
+        let w1: [SIMD4<Float>] = [SIMD4(0.2, 0, 0, 0), SIMD4(0, 0, 0, 0), SIMD4(0, 0, 0, 0)]
+
+        let split = VRMFirstPersonSplitter.splitTriangles(
+            indices: [0, 1, 2],
+            jointIndices: j0,
+            jointWeights: w0,
+            secondaryJointIndices: j1,
+            secondaryJointWeights: w1,
+            skinJoints: skinJoints,
+            headDescendantNodes: headNodes
+        )
+        #expect(split.bodyIndices.isEmpty)
+        #expect(split.headIndices == [0, 1, 2])
+    }
+
+    @Test func effectiveFirstPersonTypeDefaultsUnannotatedMeshesToAuto() {
+        let fp = VRMFirstPerson(meshAnnotations: [
+            VRMFirstPersonAnnotation(node: 1, type: .both),
+            VRMFirstPersonAnnotation(node: 2, type: .firstPersonOnly),
+            VRMFirstPersonAnnotation(node: 3, type: .thirdPersonOnly),
+        ])
+
+        #expect(fp.effectiveType(for: 1) == .both)
+        #expect(fp.effectiveType(for: 2) == .firstPersonOnly)
+        #expect(fp.effectiveType(for: 3) == .thirdPersonOnly)
+        #expect(fp.effectiveType(for: 99) == .auto)
+        #expect(VRMFirstPerson.empty.effectiveType(for: 0) == .auto)
+    }
 }

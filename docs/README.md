@@ -15,3 +15,4 @@
 
 - [Pose, Skinning, External Bone Edits, ARKit & IK](./pose-and-skinning.md)
 - [Metadata Pre-Loading, Thumbnails & VRM 1.0 Validation](./metadata-and-validation.md)
+- [FirstPerson Visibility & Head/Body Splitting](./first-person.md)

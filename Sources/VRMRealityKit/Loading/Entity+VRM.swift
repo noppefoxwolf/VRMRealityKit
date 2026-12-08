@@ -127,44 +127,91 @@ public extension Entity {
         rootEntity.name = document.meta.name
         let sortGroup = ModelSortGroup(depthPass: .prePass)
 
+        let headDescendantNodes: Set<Int>
+        if let headNode = document.humanoid.nodeIndex(for: .head) {
+            headDescendantNodes = VRMFirstPersonSplitter.collectHeadDescendantNodes(
+                headNode: headNode,
+                graph: pipeline.nodeGraph
+            )
+        } else {
+            headDescendantNodes = []
+        }
+
         var nodeEntities: [Int: Entity] = [:]
-        var renderMeshEntities: [Int: ModelEntity] = [:]
-        var firstPersonHiddenNodeIndices: [Int] = []
         var skinnedBindings: [VRMSkinnedMeshBinding] = []
         var morphBindings: [VRMMorphMeshBinding] = []
         var materialBindings: [VRMMaterialSlotBinding] = []
+        var firstPersonBindings: [VRMFirstPersonBinding] = []
 
         for (nodeIdx, gltfNode) in document.gltf.nodes.enumerated() {
-            let entity: Entity
-            if let meshIdx = gltfNode.mesh, meshIdx >= 0, meshIdx < document.gltf.meshes.count {
-                let built = try VRMMeshBuilder.buildMesh(
-                    meshIndex: meshIdx,
-                    skinIndex: gltfNode.skin,
-                    document: document,
-                    builtMaterials: builtMaterials
-                )
-                let modelEntity = ModelEntity(mesh: built.meshResource, materials: built.materials)
+            // Keep every glTF node as a pure transform Entity so toggling FirstPerson mesh visibility
+            // never recursively disables child nodes, child meshes, or user-attached props.
+            let nodeEntity = Entity()
+            nodeEntity.name = gltfNode.name ?? "node_\(nodeIdx)"
+            nodeEntity.components.set(VRMNodeTagComponent(nodeIndex: nodeIdx))
+            let rest = pipeline.nodeGraph.restTransforms[nodeIdx]
+            nodeEntity.transform = Transform(
+                scale: rest.scale,
+                rotation: rest.rotation.simdQuat,
+                translation: rest.translation
+            )
+            nodeEntities[nodeIdx] = nodeEntity
 
-                let maxOrder = built.renderOrderOffsets.max() ?? 0
+            guard let meshIdx = gltfNode.mesh, meshIdx >= 0, meshIdx < document.gltf.meshes.count else {
+                continue
+            }
+
+            let effectiveFirstPerson = document.firstPerson.effectiveType(for: nodeIdx)
+            let splitHeadNodes: Set<Int>? = (effectiveFirstPerson == .auto && gltfNode.skin != nil && !headDescendantNodes.isEmpty)
+                ? headDescendantNodes
+                : nil
+
+            let built = try VRMMeshBuilder.buildMesh(
+                meshIndex: meshIdx,
+                skinIndex: gltfNode.skin,
+                document: document,
+                builtMaterials: builtMaterials,
+                firstPersonHeadNodes: splitHeadNodes
+            )
+
+            let jointNames: [String] = built.jointNodeIndices.enumerated().map { jIdx, nIdx in
+                let base = document.gltf.nodes[nIdx].name ?? "joint_\(jIdx)"
+                return "\(base)_\(nIdx)"
+            }
+            let isSkinned = built.skeletonID != nil
+
+            func attachRenderMesh(
+                meshResource: MeshResource,
+                materials: [any Material],
+                materialIndices: [Int],
+                renderOrderOffsets: [Int],
+                outlineMeshResource: MeshResource?,
+                outlineMaterials: [any Material],
+                role: VRMRenderMeshTagComponent.Role,
+                outlineRole: VRMRenderMeshTagComponent.Role,
+                nameSuffix: String,
+                visibility: VRMFirstPersonType
+            ) {
+                let modelEntity = ModelEntity(mesh: meshResource, materials: materials)
+                modelEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")\(nameSuffix)"
+                modelEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: role))
+
+                let maxOrder = renderOrderOffsets.max() ?? 0
                 modelEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
 
                 materialBindings.append(VRMMaterialSlotBinding(
                     nodeIndex: nodeIdx,
+                    role: role,
                     entity: modelEntity,
-                    materialIndices: built.materialIndices,
-                    baseMaterials: built.materials
+                    materialIndices: materialIndices,
+                    baseMaterials: materials
                 ))
-
-                let jointNames: [String] = built.jointNodeIndices.enumerated().map { jIdx, nIdx in
-                    let base = document.gltf.nodes[nIdx].name ?? "joint_\(jIdx)"
-                    return "\(base)_\(nIdx)"
-                }
 
                 if let skelID = built.skeletonID, let skel = built.skeleton {
                     modelEntity.components.set(SkeletalPosesComponent(poses: [SkeletalPose(id: skelID, from: skel)]))
                     skinnedBindings.append(VRMSkinnedMeshBinding(
                         nodeIndex: nodeIdx,
-                        isOutline: false,
+                        role: role,
                         entity: modelEntity,
                         skeletonID: skelID,
                         jointNodeIndices: built.jointNodeIndices,
@@ -174,29 +221,29 @@ public extension Entity {
                 }
 
                 if !built.morphTargetNames.isEmpty {
-                    let mapping = BlendShapeWeightsMapping(meshResource: built.meshResource)
+                    let mapping = BlendShapeWeightsMapping(meshResource: meshResource)
                     modelEntity.components.set(BlendShapeWeightsComponent(weightsMapping: mapping))
                     morphBindings.append(VRMMorphMeshBinding(
                         nodeIndex: nodeIdx,
-                        isOutline: false,
+                        role: role,
                         entity: modelEntity,
                         morphTargetNames: built.morphTargetNames
                     ))
                 }
 
                 if configuration.isOutlineEnabled,
-                   let outlineMesh = built.outlineMeshResource,
-                   !built.outlineMaterials.isEmpty {
-                    let outlineEntity = ModelEntity(mesh: outlineMesh, materials: built.outlineMaterials)
-                    outlineEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")_outline"
-                    outlineEntity.components.set(VRMOutlineTagComponent(nodeIndex: nodeIdx))
+                   let outlineMesh = outlineMeshResource,
+                   !outlineMaterials.isEmpty {
+                    let outlineEntity = ModelEntity(mesh: outlineMesh, materials: outlineMaterials)
+                    outlineEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")\(nameSuffix)_outline"
+                    outlineEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: outlineRole))
                     outlineEntity.components.set(DynamicLightShadowComponent(castsShadow: false))
                     outlineEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
                     if let skelID = built.skeletonID, let skel = built.skeleton {
                         outlineEntity.components.set(SkeletalPosesComponent(poses: [SkeletalPose(id: skelID, from: skel)]))
                         skinnedBindings.append(VRMSkinnedMeshBinding(
                             nodeIndex: nodeIdx,
-                            isOutline: true,
+                            role: outlineRole,
                             entity: outlineEntity,
                             skeletonID: skelID,
                             jointNodeIndices: built.jointNodeIndices,
@@ -209,7 +256,7 @@ public extension Entity {
                         outlineEntity.components.set(BlendShapeWeightsComponent(weightsMapping: mapping))
                         morphBindings.append(VRMMorphMeshBinding(
                             nodeIndex: nodeIdx,
-                            isOutline: true,
+                            role: outlineRole,
                             entity: outlineEntity,
                             morphTargetNames: built.morphTargetNames
                         ))
@@ -217,31 +264,63 @@ public extension Entity {
                     modelEntity.addChild(outlineEntity)
                 }
 
-                if built.skeletonID != nil {
-                    // Per glTF 2.0 Skins spec, the transform of the skinned mesh node MUST be ignored.
-                    // Place the skinned ModelEntity at identity directly under rootEntity while keeping
-                    // the glTF node itself in the hierarchy for any non-skinned children.
-                    modelEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")_skinned"
-                    modelEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx))
+                // Per glTF 2.0 Skins spec, skinned meshes ignore their node transform and live at identity under rootEntity.
+                // Non-skinned meshes attach as a dedicated child of nodeEntity so hiding them preserves child subtrees.
+                if isSkinned {
                     rootEntity.addChild(modelEntity)
-                    renderMeshEntities[nodeIdx] = modelEntity
-                    entity = Entity()
                 } else {
-                    entity = modelEntity
+                    nodeEntity.addChild(modelEntity)
                 }
-            } else {
-                entity = Entity()
+
+                firstPersonBindings.append(VRMFirstPersonBinding(
+                    nodeIndex: nodeIdx,
+                    role: role,
+                    entity: modelEntity,
+                    visibility: visibility
+                ))
             }
 
-            entity.name = gltfNode.name ?? "node_\(nodeIdx)"
-            entity.components.set(VRMNodeTagComponent(nodeIndex: nodeIdx))
-            let rest = pipeline.nodeGraph.restTransforms[nodeIdx]
-            entity.transform = Transform(
-                scale: rest.scale,
-                rotation: rest.rotation.simdQuat,
-                translation: rest.translation
-            )
-            nodeEntities[nodeIdx] = entity
+            if let primaryMesh = built.meshResource {
+                let primaryVisibility: VRMFirstPersonType
+                if effectiveFirstPerson == .auto {
+                    if isSkinned {
+                        // Head triangles (if any) were split into built.headMeshResource
+                        primaryVisibility = .both
+                    } else {
+                        primaryVisibility = headDescendantNodes.contains(nodeIdx) ? .thirdPersonOnly : .both
+                    }
+                } else {
+                    primaryVisibility = effectiveFirstPerson
+                }
+
+                attachRenderMesh(
+                    meshResource: primaryMesh,
+                    materials: built.materials,
+                    materialIndices: built.materialIndices,
+                    renderOrderOffsets: built.renderOrderOffsets,
+                    outlineMeshResource: built.outlineMeshResource,
+                    outlineMaterials: built.outlineMaterials,
+                    role: .primary,
+                    outlineRole: .primaryOutline,
+                    nameSuffix: isSkinned ? "_skinned" : "_mesh",
+                    visibility: primaryVisibility
+                )
+            }
+
+            if let headMesh = built.headMeshResource {
+                attachRenderMesh(
+                    meshResource: headMesh,
+                    materials: built.headMaterials,
+                    materialIndices: built.headMaterialIndices,
+                    renderOrderOffsets: built.headRenderOrderOffsets,
+                    outlineMeshResource: built.headOutlineMeshResource,
+                    outlineMaterials: built.headOutlineMaterials,
+                    role: .firstPersonHead,
+                    outlineRole: .firstPersonHeadOutline,
+                    nameSuffix: "_head",
+                    visibility: .thirdPersonOnly
+                )
+            }
         }
 
         for (nodeIdx, entity) in nodeEntities {
@@ -253,28 +332,15 @@ public extension Entity {
             }
         }
 
-        if let headNode = document.humanoid.nodeIndex(for: .head) {
-            let headDescendants = VRMFirstPersonSplitter.collectHeadDescendantNodes(
-                headNode: headNode,
-                graph: pipeline.nodeGraph
-            )
-            for ann in document.firstPerson.meshAnnotations where ann.type == .auto {
-                if headDescendants.contains(ann.node), nodeEntities[ann.node] != nil {
-                    firstPersonHiddenNodeIndices.append(ann.node)
-                }
-            }
-        }
-
         let runtimeState = VRMRuntimeState(
             ownerEntity: rootEntity,
             document: document,
             pipeline: pipeline,
             nodeEntities: nodeEntities,
-            renderMeshEntities: renderMeshEntities,
-            firstPersonHiddenNodeIndices: firstPersonHiddenNodeIndices,
             skinnedBindings: skinnedBindings,
             morphBindings: morphBindings,
             materialBindings: materialBindings,
+            firstPersonBindings: firstPersonBindings,
             initialViewMode: configuration.viewMode
         )
 

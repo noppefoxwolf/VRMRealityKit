@@ -1,5 +1,15 @@
 import Foundation
 
+public extension VRMFirstPerson {
+    /// Returns the effective `VRMFirstPersonType` for `nodeIndex`.
+    ///
+    /// Per the VRM 1.0 specification, any mesh node without an explicit entry in `meshAnnotations`
+    /// (including models without a `firstPerson` block) defaults to `.auto`.
+    func effectiveType(for nodeIndex: Int) -> VRMFirstPersonType {
+        meshAnnotations.first(where: { $0.node == nodeIndex })?.type ?? .auto
+    }
+}
+
 /// Result of splitting a skinned mesh primitive's triangle indices for VRM FirstPerson `.auto` mode.
 public struct VRMFirstPersonSplitResult: Sendable, Equatable {
     /// Triangles NOT influenced by the head bone or its descendants (visible in both 1st & 3rd person).
@@ -29,11 +39,14 @@ public enum VRMFirstPersonSplitter {
         return result
     }
 
-    /// Splits triangle `indices` into `bodyIndices` and `headIndices` based on per-vertex skin weights.
+    /// Splits triangle `indices` into `bodyIndices` and `headIndices` based on per-vertex skin weights
+    /// (supporting both 4-influence `JOINTS_0`/`WEIGHTS_0` and optional 8-influence `JOINTS_1`/`WEIGHTS_1`).
     public static func splitTriangles(
         indices: [UInt32],
         jointIndices: [SIMD4<UInt16>],
         jointWeights: [SIMD4<Float>],
+        secondaryJointIndices: [SIMD4<UInt16>]? = nil,
+        secondaryJointWeights: [SIMD4<Float>]? = nil,
         skinJoints: [Int],
         headDescendantNodes: Set<Int>,
         weightThreshold: Float = 1e-4
@@ -44,6 +57,14 @@ public enum VRMFirstPersonSplitter {
         }
 
         let vertexCount = min(jointIndices.count, jointWeights.count)
+        let hasSecondary: Bool
+        if let j1 = secondaryJointIndices, let w1 = secondaryJointWeights,
+           j1.count >= vertexCount, w1.count >= vertexCount {
+            hasSecondary = true
+        } else {
+            hasSecondary = false
+        }
+
         var isHeadVertex = [Bool](repeating: false, count: vertexCount)
         for v in 0..<vertexCount {
             let j = jointIndices[v]
@@ -53,6 +74,17 @@ public enum VRMFirstPersonSplitter {
                 || (w.z > weightThreshold && headSkinJoints.contains(j.z))
                 || (w.w > weightThreshold && headSkinJoints.contains(j.w)) {
                 isHeadVertex[v] = true
+                continue
+            }
+            if hasSecondary, let j1Arr = secondaryJointIndices, let w1Arr = secondaryJointWeights {
+                let j1 = j1Arr[v]
+                let w1 = w1Arr[v]
+                if (w1.x > weightThreshold && headSkinJoints.contains(j1.x))
+                    || (w1.y > weightThreshold && headSkinJoints.contains(j1.y))
+                    || (w1.z > weightThreshold && headSkinJoints.contains(j1.z))
+                    || (w1.w > weightThreshold && headSkinJoints.contains(j1.w)) {
+                    isHeadVertex[v] = true
+                }
             }
         }
 

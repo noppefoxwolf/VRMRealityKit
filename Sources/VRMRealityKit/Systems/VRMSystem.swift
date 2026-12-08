@@ -9,22 +9,25 @@ struct VRMNodeTagComponent: Component, Sendable {
     let nodeIndex: Int
 }
 
-/// Internal tag identifying a detached skinned `ModelEntity` (placed at identity under rootEntity per glTF 2.0)
-/// so `Entity.clone(recursive:)` can rebind skinned/morph/material/firstPerson targets.
-struct VRMRenderMeshTagComponent: Component, Sendable {
-    let nodeIndex: Int
-}
+/// Internal tag identifying a rendered `ModelEntity` (primary body/mesh, outline, or FirstPerson split head)
+/// so `Entity.clone(recursive:)` can rebind skinned, morph, material, and FirstPerson targets.
+struct VRMRenderMeshTagComponent: Component, Sendable, Hashable {
+    enum Role: Hashable, Sendable {
+        case primary
+        case primaryOutline
+        case firstPersonHead
+        case firstPersonHeadOutline
+    }
 
-/// Internal tag identifying a dedicated outline `ModelEntity` for `Entity.clone(recursive:)` rebinding.
-struct VRMOutlineTagComponent: Component, Sendable {
     let nodeIndex: Int
+    let role: Role
 }
 
 /// Internal binding between a skinned `ModelEntity` and its skeleton joint node indices.
 @MainActor
 struct VRMSkinnedMeshBinding {
     let nodeIndex: Int
-    let isOutline: Bool
+    let role: VRMRenderMeshTagComponent.Role
     let entity: ModelEntity
     let skeletonID: String
     let jointNodeIndices: [Int]
@@ -36,7 +39,7 @@ struct VRMSkinnedMeshBinding {
 @MainActor
 struct VRMMorphMeshBinding {
     let nodeIndex: Int
-    let isOutline: Bool
+    let role: VRMRenderMeshTagComponent.Role
     let entity: ModelEntity
     let morphTargetNames: [String]
 }
@@ -45,9 +48,19 @@ struct VRMMorphMeshBinding {
 @MainActor
 struct VRMMaterialSlotBinding {
     let nodeIndex: Int
+    let role: VRMRenderMeshTagComponent.Role
     let entity: ModelEntity
     let materialIndices: [Int]
     let baseMaterials: [any Material]
+}
+
+/// Internal binding controlling non-destructive FirstPerson visibility on a render `ModelEntity`.
+@MainActor
+struct VRMFirstPersonBinding {
+    let nodeIndex: Int
+    let role: VRMRenderMeshTagComponent.Role
+    let entity: ModelEntity
+    let visibility: VRMFirstPersonType
 }
 
 /// Internal RealityKit component holding non-serializable runtime simulation bindings for `VRMSystem`.
@@ -64,11 +77,10 @@ final class VRMRuntimeState {
     var animationPlayer = VRMAnimationPlayer()
 
     let nodeEntities: [Int: Entity]
-    let renderMeshEntities: [Int: ModelEntity]
-    private let firstPersonHiddenNodeIndices: [Int]
     private let skinnedBindings: [VRMSkinnedMeshBinding]
     private let morphBindings: [VRMMorphMeshBinding]
     private let materialBindings: [VRMMaterialSlotBinding]
+    private let firstPersonBindings: [VRMFirstPersonBinding]
 
     private var lastViewMode: VRMComponent.ViewMode?
     private var lastSpringBoneResetCount: UInt64 = 0
@@ -80,22 +92,20 @@ final class VRMRuntimeState {
         document: VRMDocument,
         pipeline: VRMUpdatePipeline,
         nodeEntities: [Int: Entity],
-        renderMeshEntities: [Int: ModelEntity],
-        firstPersonHiddenNodeIndices: [Int],
         skinnedBindings: [VRMSkinnedMeshBinding],
         morphBindings: [VRMMorphMeshBinding],
         materialBindings: [VRMMaterialSlotBinding],
+        firstPersonBindings: [VRMFirstPersonBinding],
         initialViewMode: VRMComponent.ViewMode
     ) {
         self.ownerEntity = ownerEntity
         self.document = document
         self.pipeline = pipeline
         self.nodeEntities = nodeEntities
-        self.renderMeshEntities = renderMeshEntities
-        self.firstPersonHiddenNodeIndices = firstPersonHiddenNodeIndices
         self.skinnedBindings = skinnedBindings
         self.morphBindings = morphBindings
         self.materialBindings = materialBindings
+        self.firstPersonBindings = firstPersonBindings
         applyFirstPersonVisibility(for: initialViewMode)
     }
 
@@ -109,19 +119,14 @@ final class VRMRuntimeState {
         }
 
         var clonedNodes: [Int: Entity] = [:]
-        var clonedRenderMeshes: [Int: ModelEntity] = [:]
-        var clonedOutlines: [Int: ModelEntity] = [:]
+        var clonedRenderMeshes: [VRMRenderMeshTagComponent: ModelEntity] = [:]
         func collect(_ entity: Entity) {
             if let tag = entity.components[VRMNodeTagComponent.self] {
                 clonedNodes[tag.nodeIndex] = entity
             }
             if let renderTag = entity.components[VRMRenderMeshTagComponent.self],
                let modelEnt = entity as? ModelEntity {
-                clonedRenderMeshes[renderTag.nodeIndex] = modelEnt
-            }
-            if let outTag = entity.components[VRMOutlineTagComponent.self],
-               let modelEnt = entity as? ModelEntity {
-                clonedOutlines[outTag.nodeIndex] = modelEnt
+                clonedRenderMeshes[renderTag] = modelEnt
             }
             for child in entity.children {
                 collect(child)
@@ -129,16 +134,12 @@ final class VRMRuntimeState {
         }
         collect(clonedRoot)
 
-        func resolvedMeshEntity(for nodeIndex: Int) -> ModelEntity? {
-            clonedRenderMeshes[nodeIndex] ?? (clonedNodes[nodeIndex] as? ModelEntity)
-        }
-
         let reboundSkinned: [VRMSkinnedMeshBinding] = skinnedBindings.compactMap { b in
-            let target: ModelEntity? = b.isOutline ? clonedOutlines[b.nodeIndex] : resolvedMeshEntity(for: b.nodeIndex)
-            guard let target else { return nil }
+            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role)
+            guard let target = clonedRenderMeshes[key] else { return nil }
             return VRMSkinnedMeshBinding(
                 nodeIndex: b.nodeIndex,
-                isOutline: b.isOutline,
+                role: b.role,
                 entity: target,
                 skeletonID: b.skeletonID,
                 jointNodeIndices: b.jointNodeIndices,
@@ -147,22 +148,34 @@ final class VRMRuntimeState {
             )
         }
         let reboundMorph: [VRMMorphMeshBinding] = morphBindings.compactMap { b in
-            let target: ModelEntity? = b.isOutline ? clonedOutlines[b.nodeIndex] : resolvedMeshEntity(for: b.nodeIndex)
-            guard let target else { return nil }
+            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role)
+            guard let target = clonedRenderMeshes[key] else { return nil }
             return VRMMorphMeshBinding(
                 nodeIndex: b.nodeIndex,
-                isOutline: b.isOutline,
+                role: b.role,
                 entity: target,
                 morphTargetNames: b.morphTargetNames
             )
         }
         let reboundMaterial: [VRMMaterialSlotBinding] = materialBindings.compactMap { b in
-            guard let target = resolvedMeshEntity(for: b.nodeIndex) else { return nil }
+            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role)
+            guard let target = clonedRenderMeshes[key] else { return nil }
             return VRMMaterialSlotBinding(
                 nodeIndex: b.nodeIndex,
+                role: b.role,
                 entity: target,
                 materialIndices: b.materialIndices,
                 baseMaterials: b.baseMaterials
+            )
+        }
+        let reboundFirstPerson: [VRMFirstPersonBinding] = firstPersonBindings.compactMap { b in
+            let key = VRMRenderMeshTagComponent(nodeIndex: b.nodeIndex, role: b.role)
+            guard let target = clonedRenderMeshes[key] else { return nil }
+            return VRMFirstPersonBinding(
+                nodeIndex: b.nodeIndex,
+                role: b.role,
+                entity: target,
+                visibility: b.visibility
             )
         }
         let viewMode = clonedRoot.components[VRMComponent.self]?.viewMode ?? .thirdPerson
@@ -171,11 +184,10 @@ final class VRMRuntimeState {
             document: document,
             pipeline: freshPipeline,
             nodeEntities: clonedNodes,
-            renderMeshEntities: clonedRenderMeshes,
-            firstPersonHiddenNodeIndices: firstPersonHiddenNodeIndices,
             skinnedBindings: reboundSkinned,
             morphBindings: reboundMorph,
             materialBindings: reboundMaterial,
+            firstPersonBindings: reboundFirstPerson,
             initialViewMode: viewMode
         )
     }
@@ -401,19 +413,15 @@ final class VRMRuntimeState {
 
     private func applyFirstPersonVisibility(for viewMode: VRMComponent.ViewMode) {
         lastViewMode = viewMode
-        for ann in document.firstPerson.meshAnnotations {
-            guard let entity = renderMeshEntities[ann.node] ?? nodeEntities[ann.node] else { continue }
-            switch (viewMode, ann.type) {
+        for binding in firstPersonBindings {
+            switch (viewMode, binding.visibility) {
             case (.firstPerson, .thirdPersonOnly):
-                entity.isEnabled = false
+                binding.entity.isEnabled = false
             case (.thirdPerson, .firstPersonOnly):
-                entity.isEnabled = false
+                binding.entity.isEnabled = false
             default:
-                entity.isEnabled = true
+                binding.entity.isEnabled = true
             }
-        }
-        for headNodeIdx in firstPersonHiddenNodeIndices {
-            (renderMeshEntities[headNodeIdx] ?? nodeEntities[headNodeIdx])?.isEnabled = (viewMode != .firstPerson)
         }
     }
 }
@@ -445,7 +453,6 @@ public final class VRMSystem: System {
         VRMRuntimeComponent.registerComponent()
         VRMNodeTagComponent.registerComponent()
         VRMRenderMeshTagComponent.registerComponent()
-        VRMOutlineTagComponent.registerComponent()
         registerSystem()
         isRegistered = true
     }

@@ -8,7 +8,8 @@ import VRMGLTF
 /// Result of building a glTF mesh node for RealityKit.
 @MainActor
 struct VRMBuiltMesh {
-    let meshResource: MeshResource
+    /// Body / primary mesh resource (`nil` only when an `.auto` skinned mesh contains exclusively head triangles).
+    let meshResource: MeshResource?
     let materials: [any Material]
     /// Exact glTF material index corresponding 1:1 to `materials` (or `-1` for default material).
     let materialIndices: [Int]
@@ -16,6 +17,15 @@ struct VRMBuiltMesh {
     /// Dedicated outline-only `MeshResource` & materials containing only primitives where outline is enabled.
     let outlineMeshResource: MeshResource?
     let outlineMaterials: [any Material]
+
+    /// Head-only mesh resource split out for VRM FirstPerson `.auto` mode (hidden in `.firstPerson`, visible in `.thirdPerson`).
+    let headMeshResource: MeshResource?
+    let headMaterials: [any Material]
+    let headMaterialIndices: [Int]
+    let headRenderOrderOffsets: [Int]
+    let headOutlineMeshResource: MeshResource?
+    let headOutlineMaterials: [any Material]
+
     let skeleton: MeshResource.Skeleton?
     let skeletonID: String?
     let jointNodeIndices: [Int]
@@ -31,13 +41,13 @@ enum VRMMeshBuilder {
         meshIndex: Int,
         skinIndex: Int?,
         document: VRMDocument,
-        builtMaterials: [VRMBuiltMaterial]
+        builtMaterials: [VRMBuiltMaterial],
+        firstPersonHeadNodes: Set<Int>? = nil
     ) throws -> VRMBuiltMesh {
         let gltfMesh = document.gltf.meshes[meshIndex]
         let reader = document.bufferReader
         let convertVRM0 = document.requiresVRM0CoordinateConversion
 
-        var contents = MeshResource.Contents()
         var parts: [MeshResource.Part] = []
         var surfaceMaterials: [any Material] = []
         var materialIndices: [Int] = []
@@ -46,6 +56,14 @@ enum VRMMeshBuilder {
         var outlineParts: [MeshResource.Part] = []
         var outlineMaterials: [any Material] = []
 
+        var headParts: [MeshResource.Part] = []
+        var headSurfaceMaterials: [any Material] = []
+        var headMaterialIndices: [Int] = []
+        var headRenderOrderOffsets: [Int] = []
+        var headOutlineParts: [MeshResource.Part] = []
+        var headOutlineMaterials: [any Material] = []
+
+        var skinJointsForSplit: [Int] = []
         var skeleton: MeshResource.Skeleton?
         var skeletonID: String?
         var jointNodeIndices: [Int] = []
@@ -58,8 +76,8 @@ enum VRMMeshBuilder {
             let skelID = "vrm_skeleton_\(skinIdx)"
             let built = try buildSkeleton(id: skelID, skin: skin, document: document, reader: reader)
             skeleton = built.skeleton
-            contents.skeletons = MeshSkeletonCollection([built.skeleton])
             skeletonID = skelID
+            skinJointsForSplit = skin.joints
             jointNodeIndices = built.sortedNodeIndices
             jointParentIndices = built.sortedParentIndices
             oldToNewJointIndex = built.oldToNewJointIndex
@@ -168,6 +186,7 @@ enum VRMMeshBuilder {
             part.triangleIndices = MeshBuffers.TriangleIndices(indices)
 
             // Skinning joint influences (4 or 8 influences per vertex when JOINTS_1/WEIGHTS_1 exist)
+            var fpSplitResult: VRMFirstPersonSplitResult?
             if skeletonID != nil,
                let jointsAcc = prim.attributes["JOINTS_0"],
                let weightsAcc = prim.attributes["WEIGHTS_0"] {
@@ -222,6 +241,18 @@ enum VRMMeshBuilder {
                     influences: MeshBuffer(influences),
                     influencesPerVertex: influencesPerVertex
                 )
+
+                if let headNodes = firstPersonHeadNodes, !headNodes.isEmpty, !skinJointsForSplit.isEmpty {
+                    fpSplitResult = VRMFirstPersonSplitter.splitTriangles(
+                        indices: indices,
+                        jointIndices: jointIndices0,
+                        jointWeights: jointWeights0,
+                        secondaryJointIndices: jointIndices1,
+                        secondaryJointWeights: jointWeights1,
+                        skinJoints: skinJointsForSplit,
+                        headDescendantNodes: headNodes
+                    )
+                }
             }
 
             // Morph Targets / BlendShapes
@@ -238,49 +269,76 @@ enum VRMMeshBuilder {
                 }
             }
 
-            parts.append(part)
+            let resolvedMatIdx: Int = (prim.material != nil && prim.material! >= 0 && prim.material! < builtMaterials.count) ? prim.material! : -1
+            let resolvedSurface: any Material = resolvedMatIdx >= 0 ? builtMaterials[resolvedMatIdx].surface : SimpleMaterial()
+            let resolvedOrder: Int = resolvedMatIdx >= 0 ? builtMaterials[resolvedMatIdx].renderOrderOffset : 0
+            let resolvedOutline: (any Material)? = resolvedMatIdx >= 0 ? builtMaterials[resolvedMatIdx].outline : nil
 
-            if let matIdx = prim.material, matIdx >= 0, matIdx < builtMaterials.count {
-                surfaceMaterials.append(builtMaterials[matIdx].surface)
-                materialIndices.append(matIdx)
-                renderOrderOffsets.append(builtMaterials[matIdx].renderOrderOffset)
-                if let outlineMat = builtMaterials[matIdx].outline {
-                    var outlinePart = part
-                    outlinePart.id = "outline_\(meshIndex)_\(primIndex)"
-                    outlinePart.materialIndex = outlineMaterials.count
-                    outlineParts.append(outlinePart)
+            func appendBodyPart(_ bodyPart: MeshResource.Part) {
+                var p = bodyPart
+                p.materialIndex = surfaceMaterials.count
+                parts.append(p)
+                surfaceMaterials.append(resolvedSurface)
+                materialIndices.append(resolvedMatIdx)
+                renderOrderOffsets.append(resolvedOrder)
+                if let outlineMat = resolvedOutline {
+                    var op = p
+                    op.id = "outline_\(meshIndex)_\(primIndex)"
+                    op.materialIndex = outlineMaterials.count
+                    outlineParts.append(op)
                     outlineMaterials.append(outlineMat)
                 }
+            }
+
+            func appendHeadPart(_ headPart: MeshResource.Part) {
+                var p = headPart
+                p.id = "head_prim_\(meshIndex)_\(primIndex)"
+                p.materialIndex = headSurfaceMaterials.count
+                headParts.append(p)
+                headSurfaceMaterials.append(resolvedSurface)
+                headMaterialIndices.append(resolvedMatIdx)
+                headRenderOrderOffsets.append(resolvedOrder)
+                if let outlineMat = resolvedOutline {
+                    var op = p
+                    op.id = "head_outline_\(meshIndex)_\(primIndex)"
+                    op.materialIndex = headOutlineMaterials.count
+                    headOutlineParts.append(op)
+                    headOutlineMaterials.append(outlineMat)
+                }
+            }
+
+            if let split = fpSplitResult {
+                if !split.bodyIndices.isEmpty {
+                    var bodyPart = part
+                    bodyPart.triangleIndices = MeshBuffers.TriangleIndices(split.bodyIndices)
+                    appendBodyPart(bodyPart)
+                }
+                if !split.headIndices.isEmpty {
+                    var headPart = part
+                    headPart.triangleIndices = MeshBuffers.TriangleIndices(split.headIndices)
+                    appendHeadPart(headPart)
+                }
             } else {
-                surfaceMaterials.append(SimpleMaterial())
-                materialIndices.append(-1)
-                renderOrderOffsets.append(0)
+                appendBodyPart(part)
             }
         }
 
-        let modelID = "mesh_\(meshIndex)"
-        let model = MeshResource.Model(id: modelID, parts: parts)
-        contents.models = MeshModelCollection([model])
-
-        let instance = MeshResource.Instance(id: "inst_\(meshIndex)", model: modelID)
-        contents.instances = MeshInstanceCollection([instance])
-
-        let meshResource = try MeshResource.generate(from: contents)
-
-        // Build dedicated outline-only MeshResource (Issue #7: zero draw calls for non-outlined primitives)
-        let outlineMeshResource: MeshResource?
-        if !outlineParts.isEmpty {
-            var outlineContents = MeshResource.Contents()
+        func generateMeshResource(idSuffix: String, parts list: [MeshResource.Part]) throws -> MeshResource? {
+            guard !list.isEmpty else { return nil }
+            var c = MeshResource.Contents()
             if let skeleton {
-                outlineContents.skeletons = MeshSkeletonCollection([skeleton])
+                c.skeletons = MeshSkeletonCollection([skeleton])
             }
-            let outlineModelID = "mesh_\(meshIndex)_outline"
-            outlineContents.models = MeshModelCollection([MeshResource.Model(id: outlineModelID, parts: outlineParts)])
-            outlineContents.instances = MeshInstanceCollection([MeshResource.Instance(id: "inst_\(meshIndex)_outline", model: outlineModelID)])
-            outlineMeshResource = try MeshResource.generate(from: outlineContents)
-        } else {
-            outlineMeshResource = nil
+            let modelID = "mesh_\(meshIndex)\(idSuffix)"
+            c.models = MeshModelCollection([MeshResource.Model(id: modelID, parts: list)])
+            c.instances = MeshInstanceCollection([MeshResource.Instance(id: "inst_\(meshIndex)\(idSuffix)", model: modelID)])
+            return try MeshResource.generate(from: c)
         }
+
+        let meshResource = try generateMeshResource(idSuffix: "", parts: parts)
+        let outlineMeshResource = try generateMeshResource(idSuffix: "_outline", parts: outlineParts)
+        let headMeshResource = try generateMeshResource(idSuffix: "_head", parts: headParts)
+        let headOutlineMeshResource = try generateMeshResource(idSuffix: "_head_outline", parts: headOutlineParts)
 
         return VRMBuiltMesh(
             meshResource: meshResource,
@@ -289,6 +347,12 @@ enum VRMMeshBuilder {
             renderOrderOffsets: renderOrderOffsets,
             outlineMeshResource: outlineMeshResource,
             outlineMaterials: outlineMaterials,
+            headMeshResource: headMeshResource,
+            headMaterials: headSurfaceMaterials,
+            headMaterialIndices: headMaterialIndices,
+            headRenderOrderOffsets: headRenderOrderOffsets,
+            headOutlineMeshResource: headOutlineMeshResource,
+            headOutlineMaterials: headOutlineMaterials,
             skeleton: skeleton,
             skeletonID: skeletonID,
             jointNodeIndices: jointNodeIndices,
