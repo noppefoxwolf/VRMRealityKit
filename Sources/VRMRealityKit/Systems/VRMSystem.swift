@@ -255,26 +255,41 @@ final class VRMRuntimeState {
 
     private func syncSkinnedPoses() {
         for binding in skinnedBindings {
-            var pairs: [(String, Transform)] = []
-            pairs.reserveCapacity(binding.jointNodeIndices.count)
-
-            for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
-                let poseTransform = (binding.jointParentIndices[jIdx] == nil)
-                    ? pipeline.nodeGraph.modelMatrices[nodeIdx].decomposedTransform()
-                    : pipeline.nodeGraph.localTransforms[nodeIdx]
-                let transform = Transform(
-                    scale: poseTransform.scale,
-                    rotation: poseTransform.rotation.simdQuat,
-                    translation: poseTransform.translation
-                )
-                pairs.append((binding.jointNames[jIdx], transform))
-            }
-
-            let pose = SkeletalPose(id: binding.skeletonID, joints: pairs)
-            if var comp = binding.entity.components[SkeletalPosesComponent.self] {
-                comp.poses[binding.skeletonID] = pose
+            if var comp = binding.entity.components[SkeletalPosesComponent.self],
+               var defaultPose = comp.poses.default {
+                for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
+                    let poseTransform = (binding.jointParentIndices[jIdx] == nil)
+                        ? pipeline.nodeGraph.modelMatrices[nodeIdx].decomposedTransform()
+                        : pipeline.nodeGraph.localTransforms[nodeIdx]
+                    let transform = Transform(
+                        scale: poseTransform.scale,
+                        rotation: poseTransform.rotation.simdQuat,
+                        translation: poseTransform.translation
+                    )
+                    let name = binding.jointNames[jIdx]
+                    if jIdx < defaultPose.jointNames.count, defaultPose.jointNames[jIdx] == name {
+                        defaultPose.jointTransforms[jIdx] = transform
+                    } else if let idx = defaultPose.jointNames.firstIndex(of: name) {
+                        defaultPose.jointTransforms[idx] = transform
+                    }
+                }
+                comp.poses.default = defaultPose
                 binding.entity.components.set(comp)
             } else {
+                var pairs: [(String, Transform)] = []
+                pairs.reserveCapacity(binding.jointNodeIndices.count)
+                for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
+                    let poseTransform = (binding.jointParentIndices[jIdx] == nil)
+                        ? pipeline.nodeGraph.modelMatrices[nodeIdx].decomposedTransform()
+                        : pipeline.nodeGraph.localTransforms[nodeIdx]
+                    let transform = Transform(
+                        scale: poseTransform.scale,
+                        rotation: poseTransform.rotation.simdQuat,
+                        translation: poseTransform.translation
+                    )
+                    pairs.append((binding.jointNames[jIdx], transform))
+                }
+                let pose = SkeletalPose(id: binding.skeletonID, joints: pairs)
                 binding.entity.components.set(SkeletalPosesComponent(poses: [pose]))
             }
         }
