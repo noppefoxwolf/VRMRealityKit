@@ -7,7 +7,7 @@ public struct VRMFrameResult: Sendable {
 }
 
 /// Orchestrates the per-frame VRM runtime simulation in the official VRM 1.0 specification order:
-/// 1. Humanoid pose overrides
+/// 1. Humanoid pose overrides (or optional external bone transforms)
 /// 2. Forward kinematics
 /// 3. Expressions (override computation) & LookAt
 /// 4. Node Constraints (`VRMC_node_constraint`)
@@ -26,6 +26,10 @@ public struct VRMUpdatePipeline: Sendable {
     public private(set) var humanoidBoneRotations: [VRMHumanoidBone: VRMQuaternion] = [:]
     /// Optional hips translation offset in model space.
     public var hipsTranslationOffset: SIMD3<Float> = .zero
+
+    /// Nodes whose local transforms are driven exclusively by SpringBone or NodeConstraint,
+    /// kept at rest pose when reading external transforms so physics/constraints do not accumulate.
+    private let protectedRuntimeNodes: Set<Int>
 
     public init(
         document: VRMDocument,
@@ -49,6 +53,17 @@ public struct VRMUpdatePipeline: Sendable {
             graph: graph,
             configuration: springBoneConfiguration
         )
+
+        var protected = Set<Int>()
+        for constraint in document.nodeConstraints {
+            protected.insert(constraint.destinationNode)
+        }
+        for spring in document.springBone.springs {
+            for joint in spring.joints {
+                protected.insert(joint.node)
+            }
+        }
+        self.protectedRuntimeNodes = protected
     }
 
     /// Sets a rotation offset for a humanoid bone relative to its rest pose.
@@ -68,13 +83,31 @@ public struct VRMUpdatePipeline: Sendable {
     }
 
     /// Advances all VRM subsystems by `deltaTime` seconds.
+    ///
+    /// - Parameters:
+    ///   - deltaTime: Frame time step in seconds.
+    ///   - externalLocalTransforms: Optional map of glTF node index -> external local `VRMTransform`
+    ///     (e.g., from direct RealityKit `Entity.transform` edits or native animations). Nodes owned
+    ///     by `VRMC_node_constraint` destinations or `VRMC_springBone` joints remain rest-anchored
+    ///     so constraint and spring evaluations do not accumulate across frames.
     @discardableResult
-    public mutating func update(deltaTime: Float) -> VRMFrameResult {
+    public mutating func update(
+        deltaTime: Float,
+        externalLocalTransforms: [Int: VRMTransform]? = nil
+    ) -> VRMFrameResult {
         let dt = max(deltaTime, 0)
         elapsedTime += dt
 
-        // 1. Reset posed bones to rest pose, apply Normalized Rig, then raw bone overrides
+        // 1. Reset to rest pose, optionally merge external transforms, then apply Normalized Rig & raw overrides
         nodeGraph.localTransforms = nodeGraph.restTransforms
+        if let externalLocalTransforms {
+            for (nodeIdx, transform) in externalLocalTransforms {
+                guard nodeIdx >= 0, nodeIdx < nodeGraph.nodeCount,
+                      !protectedRuntimeNodes.contains(nodeIdx)
+                else { continue }
+                nodeGraph.localTransforms[nodeIdx] = transform
+            }
+        }
         normalizedRig.apply(to: &nodeGraph)
         for (bone, rotOffset) in humanoidBoneRotations {
             if let nodeIdx = document.humanoid.nodeIndex(for: bone), nodeIdx < nodeGraph.nodeCount {

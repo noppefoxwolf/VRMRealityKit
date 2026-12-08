@@ -115,6 +115,22 @@ public struct VRMNodeGraph: Sendable {
         }
     }
 
+    /// Computes the transform of `nodeIndex` relative to `parentNodeIndex` in model space.
+    ///
+    /// - When `parentNodeIndex` is `nil`, returns the model-space transform of `nodeIndex`.
+    /// - When `parentNodeIndex` is the direct glTF parent of `nodeIndex`, returns `localTransforms[nodeIndex]` directly.
+    /// - When non-joint intermediate nodes exist between `parentNodeIndex` and `nodeIndex`, computes
+    ///   `modelMatrices[parentNodeIndex].inverse * modelMatrices[nodeIndex]`.
+    public func relativeTransform(of nodeIndex: Int, relativeTo parentNodeIndex: Int?) -> VRMTransform {
+        guard let parentNodeIndex else {
+            return modelMatrices[nodeIndex].decomposedTransform()
+        }
+        if parents[nodeIndex] == parentNodeIndex {
+            return localTransforms[nodeIndex]
+        }
+        return (modelMatrices[parentNodeIndex].inverse * modelMatrices[nodeIndex]).decomposedTransform()
+    }
+
     public func worldPosition(of nodeIndex: Int) -> SIMD3<Float> {
         let c3 = worldMatrices[nodeIndex].c3
         return SIMD3<Float>(c3.x, c3.y, c3.z)

@@ -421,11 +421,18 @@ enum VRMMeshBuilder {
             nodeToOldJoint[nodeIdx] = jIdx
         }
 
-        // Compute parent in original joint indices
+        // Compute nearest ancestor joint in original joint indices (skipping non-joint intermediate nodes)
         var oldParent: [Int?] = Array(repeating: nil, count: jointCount)
         for (jIdx, nodeIdx) in skin.joints.enumerated() {
-            if let parentNode = graph.parents[nodeIdx], let pj = nodeToOldJoint[parentNode] {
-                oldParent[jIdx] = pj
+            var ancestor = graph.parents[nodeIdx]
+            var seen = Set<Int>([nodeIdx])
+            while let anc = ancestor {
+                if !seen.insert(anc).inserted { break }
+                if let pj = nodeToOldJoint[anc] {
+                    oldParent[jIdx] = pj
+                    break
+                }
+                ancestor = graph.parents[anc]
             }
         }
 
@@ -475,11 +482,11 @@ enum VRMMeshBuilder {
             let nodeIdx = skin.joints[oldIdx]
             let nodeName = document.gltf.nodes[nodeIdx].name ?? "joint_\(newIdx)"
             let jointName = "\(nodeName)_\(nodeIdx)"
-            let parentNewIdx: Int? = oldParent[oldIdx].map { oldToNew[$0] }
+            let parentOldIdx = oldParent[oldIdx]
+            let parentNewIdx: Int? = parentOldIdx.map { oldToNew[$0] }
+            let parentNodeIdx: Int? = parentOldIdx.map { skin.joints[$0] }
 
-            let rest = (parentNewIdx == nil)
-                ? graph.modelMatrices[nodeIdx].decomposedTransform()
-                : graph.restTransforms[nodeIdx]
+            let rest = graph.relativeTransform(of: nodeIdx, relativeTo: parentNodeIdx)
             let restTransform = Transform(
                 scale: rest.scale,
                 rotation: rest.rotation.simdQuat,

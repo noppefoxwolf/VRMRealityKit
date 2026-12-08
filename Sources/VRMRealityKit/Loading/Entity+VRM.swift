@@ -128,7 +128,8 @@ public extension Entity {
         let sortGroup = ModelSortGroup(depthPass: .prePass)
 
         var nodeEntities: [Int: Entity] = [:]
-        var firstPersonHiddenEntities: [Entity] = []
+        var renderMeshEntities: [Int: ModelEntity] = [:]
+        var firstPersonHiddenNodeIndices: [Int] = []
         var skinnedBindings: [VRMSkinnedMeshBinding] = []
         var morphBindings: [VRMMorphMeshBinding] = []
         var materialBindings: [VRMMaterialSlotBinding] = []
@@ -216,7 +217,18 @@ public extension Entity {
                     modelEntity.addChild(outlineEntity)
                 }
 
-                entity = modelEntity
+                if built.skeletonID != nil {
+                    // Per glTF 2.0 Skins spec, the transform of the skinned mesh node MUST be ignored.
+                    // Place the skinned ModelEntity at identity directly under rootEntity while keeping
+                    // the glTF node itself in the hierarchy for any non-skinned children.
+                    modelEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")_skinned"
+                    modelEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx))
+                    rootEntity.addChild(modelEntity)
+                    renderMeshEntities[nodeIdx] = modelEntity
+                    entity = Entity()
+                } else {
+                    entity = modelEntity
+                }
             } else {
                 entity = Entity()
             }
@@ -247,20 +259,18 @@ public extension Entity {
                 graph: pipeline.nodeGraph
             )
             for ann in document.firstPerson.meshAnnotations where ann.type == .auto {
-                if headDescendants.contains(ann.node), let ent = nodeEntities[ann.node] {
-                    firstPersonHiddenEntities.append(ent)
+                if headDescendants.contains(ann.node), nodeEntities[ann.node] != nil {
+                    firstPersonHiddenNodeIndices.append(ann.node)
                 }
             }
         }
 
-        let firstPersonHiddenNodeIndices = firstPersonHiddenEntities.compactMap {
-            $0.components[VRMNodeTagComponent.self]?.nodeIndex
-        }
         let runtimeState = VRMRuntimeState(
             ownerEntity: rootEntity,
             document: document,
             pipeline: pipeline,
             nodeEntities: nodeEntities,
+            renderMeshEntities: renderMeshEntities,
             firstPersonHiddenNodeIndices: firstPersonHiddenNodeIndices,
             skinnedBindings: skinnedBindings,
             morphBindings: morphBindings,

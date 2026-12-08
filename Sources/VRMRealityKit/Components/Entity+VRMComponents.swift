@@ -1,5 +1,6 @@
 #if canImport(RealityKit)
 import RealityKit
+import VRMCore
 
 /// Ergonomic `Entity` accessors backed by RealityKit `Component` storage,
 /// mirroring RealityKit's `HasModel.model` / `HasPhysics.physicsBody` pattern.
@@ -38,6 +39,23 @@ public extension Entity {
     var vrmAnimation: VRMAnimationComponent? {
         get { components[VRMAnimationComponent.self] }
         set { components[VRMAnimationComponent.self] = newValue }
+    }
+
+    /// Returns the RealityKit `Entity` corresponding to the given glTF node index, if present.
+    @MainActor
+    func vrmNodeEntity(at nodeIndex: Int) -> Entity? {
+        components[VRMRuntimeComponent.self]?.state.nodeEntities[nodeIndex]
+    }
+
+    /// Returns the RealityKit `Entity` corresponding to the given VRM humanoid bone, if mapped.
+    @MainActor
+    func vrmBoneEntity(for bone: VRMHumanoidBone) -> Entity? {
+        guard let state = components[VRMRuntimeComponent.self]?.state,
+              let nodeIndex = state.document.humanoid.nodeIndex(for: bone)
+        else {
+            return nil
+        }
+        return state.nodeEntities[nodeIndex]
     }
 }
 #endif

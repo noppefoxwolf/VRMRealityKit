@@ -18,14 +18,24 @@ public struct VRMHumanoidPoseComponent: Component, Sendable, Equatable {
     /// Translation offset applied to the hips bone.
     public var hipsTranslationOffset: SIMD3<Float>
 
+    /// When `true`, `VRMSystem` reads current bone `Entity.transform` values into `VRMNodeGraph`
+    /// before evaluating `VRMHumanoidPoseComponent`, `VRMC_node_constraint`, `LookAt`, and `SpringBone`.
+    ///
+    /// Enable this opt-in mode when driving bones directly via RealityKit `Entity.transform` edits,
+    /// RealityKit native animations, or external IK solvers. Defaults to `false` so clearing
+    /// `VRMHumanoidPoseComponent` deterministically returns the avatar to its rest pose.
+    public var readsExternalBoneTransforms: Bool
+
     public init(
         normalizedRotations: [VRMHumanoidBone: simd_quatf] = [:],
         boneRotations: [VRMHumanoidBone: simd_quatf] = [:],
-        hipsTranslationOffset: SIMD3<Float> = .zero
+        hipsTranslationOffset: SIMD3<Float> = .zero,
+        readsExternalBoneTransforms: Bool = false
     ) {
         self.normalizedRotations = normalizedRotations
         self.boneRotations = boneRotations
         self.hipsTranslationOffset = hipsTranslationOffset
+        self.readsExternalBoneTransforms = readsExternalBoneTransforms
     }
 
     /// Sets or reads a rotation in VRM 1.0 Normalized T-Pose space.
