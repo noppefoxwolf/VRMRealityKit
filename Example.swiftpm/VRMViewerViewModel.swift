@@ -131,6 +131,9 @@ final class VRMViewerViewModel {
     var isSpringBoneEnabled = true {
         didSet { applySpringBone() }
     }
+    var showsSpringBoneGizmos = false {
+        didSet { applyDebugVisualization() }
+    }
     var windX: Float = 0.0 {
         didSet { applySpringBone() }
     }
@@ -346,6 +349,13 @@ final class VRMViewerViewModel {
         avatar?.vrmExpressions?.reset()
     }
 
+    func applyDebugVisualization() {
+        avatar?.vrmDebug = VRMDebugVisualizationComponent(
+            showsSpringBoneJoints: showsSpringBoneGizmos,
+            showsSpringBoneColliders: showsSpringBoneGizmos
+        )
+    }
+
     func resetSpringBones() {
         isWindGustEnabled = false
         windX = 0
@@ -400,6 +410,7 @@ final class VRMViewerViewModel {
         }
         applyLookAt()
         applySpringBone()
+        applyDebugVisualization()
         applyDemoPose()
         avatar?.vrm?.viewMode = viewMode
     }

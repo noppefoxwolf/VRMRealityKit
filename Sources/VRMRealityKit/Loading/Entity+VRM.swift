@@ -31,6 +31,7 @@ public struct VRMConfiguration {
     public var materialProvider: (any VRMMaterialProvider)?
     public var springBone: VRMSpringBoneConfiguration
     public var viewMode: VRMComponent.ViewMode
+    public var updateMode: VRMComponent.UpdateMode
     public var isOutlineEnabled: Bool
     /// Extra bounding-box margin (meters) applied to skinned `ModelComponent.boundsMargin` to prevent
     /// frustum culling and visionOS passthrough depth-reprojection clipping when deformed beyond rest pose.
@@ -50,6 +51,7 @@ public struct VRMConfiguration {
         materialProvider: (any VRMMaterialProvider)? = nil,
         springBone: VRMSpringBoneConfiguration = VRMSpringBoneConfiguration(),
         viewMode: VRMComponent.ViewMode = .thirdPerson,
+        updateMode: VRMComponent.UpdateMode = .automatic,
         isOutlineEnabled: Bool = true,
         skinnedMeshBoundsMargin: Float = 0.5,
         castsDynamicShadow: Bool = true,
@@ -60,6 +62,7 @@ public struct VRMConfiguration {
         self.materialProvider = materialProvider
         self.springBone = springBone
         self.viewMode = viewMode
+        self.updateMode = updateMode
         self.isOutlineEnabled = isOutlineEnabled
         self.skinnedMeshBoundsMargin = skinnedMeshBoundsMargin
         self.castsDynamicShadow = castsDynamicShadow
@@ -381,13 +384,14 @@ public extension Entity {
             initialViewMode: configuration.viewMode
         )
 
-        rootEntity.components.set(VRMComponent(document: document, viewMode: configuration.viewMode))
+        rootEntity.components.set(VRMComponent(document: document, viewMode: configuration.viewMode, updateMode: configuration.updateMode))
         rootEntity.components.set(VRMExpressionComponent())
         rootEntity.components.set(VRMLookAtComponent())
         rootEntity.components.set(VRMSpringBoneComponent(configuration: configuration.springBone))
         rootEntity.components.set(VRMHumanoidPoseComponent())
         rootEntity.components.set(VRMAnimationComponent())
         rootEntity.components.set(VRMLightingComponent())
+        rootEntity.components.set(VRMDebugVisualizationComponent())
         rootEntity.components.set(VRMRuntimeComponent(state: runtimeState))
 
         return rootEntity

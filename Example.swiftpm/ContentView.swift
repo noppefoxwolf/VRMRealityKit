@@ -354,6 +354,7 @@ private struct ControlsSheetView: View {
                             .font(.caption)
                         Slider(value: $viewModel.windZ, in: -2.0...2.0)
                     }
+                    Toggle("Show SpringBone Gizmos", isOn: $viewModel.showsSpringBoneGizmos)
                     Button("Reset SpringBones & Wind") {
                         viewModel.resetSpringBones()
                     }

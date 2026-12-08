@@ -93,6 +93,10 @@ final class VRMRuntimeState {
     private var lastAnimationRevision: UInt64 = 0
     private var hasActiveMaterialOverrides = false
     private var lastAppliedLighting: VRMResolvedLighting?
+    private var debugRootEntity: Entity?
+    private var debugJointEntities: [ModelEntity] = []
+    private var debugColliderEntities: [ModelEntity] = []
+    private var debugCapsuleTailEntities: [ModelEntity] = []
 
     init(
         ownerEntity: Entity,
@@ -199,7 +203,12 @@ final class VRMRuntimeState {
         )
     }
 
-    func update(entity: Entity, deltaTime: Float, sceneDirectionalLight: VRMResolvedLighting?) {
+    func update(
+        entity: Entity,
+        deltaTime: Float,
+        sceneDirectionalLight: VRMResolvedLighting?,
+        sceneExternalColliders: [VRMExternalSpringBoneCollider]
+    ) {
         syncModelRootTransform(for: entity)
 
         // 1. FirstPerson visibility from VRMComponent
@@ -215,9 +224,14 @@ final class VRMRuntimeState {
             }
         }
 
-        // 3. LookAt from VRMLookAtComponent
-        if let lookAt = entity.components[VRMLookAtComponent.self] {
-            pipeline.lookAt.target = lookAt.isEnabled ? lookAt.target : .none
+        // 3. LookAt from VRMLookAtComponent (supporting live targetEntity tracking)
+        if let lookAt = entity.components[VRMLookAtComponent.self], lookAt.isEnabled {
+            if let targetEntity = lookAt.targetEntity {
+                let worldPos = targetEntity.convert(position: lookAt.targetEntityOffset, to: nil)
+                pipeline.lookAt.target = .worldPosition(worldPos)
+            } else {
+                pipeline.lookAt.target = lookAt.target
+            }
         } else {
             pipeline.lookAt.target = .none
         }
@@ -240,6 +254,9 @@ final class VRMRuntimeState {
             pipeline.springBone.configuration = springBone.configuration
             pipeline.springBone.clearExternalColliders()
             for collider in springBone.externalColliders.values {
+                pipeline.springBone.setExternalCollider(collider)
+            }
+            for collider in sceneExternalColliders {
                 pipeline.springBone.setExternalCollider(collider)
             }
             if springBone.resetCount != lastSpringBoneResetCount {
@@ -288,6 +305,7 @@ final class VRMRuntimeState {
         syncMorphTargets(frame.expressionEvaluation.morphWeights)
         syncLighting(for: entity, sceneDirectionalLight: sceneDirectionalLight)
         syncExpressionMaterialOverrides(frame.expressionEvaluation)
+        syncDebugVisualization(for: entity)
     }
 
     // MARK: - RealityKit Synchronization
@@ -477,6 +495,123 @@ final class VRMRuntimeState {
         #endif
     }
 
+    private func syncDebugVisualization(for owner: Entity) {
+        guard let debug = owner.components[VRMDebugVisualizationComponent.self], debug.isEnabled else {
+            debugRootEntity?.isEnabled = false
+            return
+        }
+
+        let root: Entity
+        if let existing = debugRootEntity {
+            root = existing
+            root.isEnabled = true
+        } else {
+            let created = Entity()
+            created.name = "VRMDebugGizmos"
+            owner.addChild(created)
+            debugRootEntity = created
+            root = created
+        }
+
+        let unitSphere = MeshResource.generateSphere(radius: 1.0)
+
+        // 1. SpringBone joints
+        if debug.showsSpringBoneJoints {
+            var joints: [(node: Int, radius: Float)] = []
+            for spring in document.springBone.springs {
+                for joint in spring.joints where joint.node >= 0 && joint.node < pipeline.nodeGraph.nodeCount {
+                    joints.append((joint.node, max(joint.hitRadius, 0.01)))
+                }
+            }
+            if debugJointEntities.count < joints.count {
+                var mat = UnlitMaterial(color: .cyan)
+                mat.blending = .transparent(opacity: .init(floatLiteral: 0.45))
+                while debugJointEntities.count < joints.count {
+                    let e = ModelEntity(mesh: unitSphere, materials: [mat])
+                    e.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    e.components.set(GroundingShadowComponent(castsShadow: false))
+                    root.addChild(e)
+                    debugJointEntities.append(e)
+                }
+            }
+            for (idx, ent) in debugJointEntities.enumerated() {
+                if idx < joints.count {
+                    let j = joints[idx]
+                    ent.isEnabled = true
+                    ent.position = pipeline.nodeGraph.modelMatrices[j.node].transformPoint(.zero)
+                    ent.scale = SIMD3<Float>(repeating: j.radius)
+                } else {
+                    ent.isEnabled = false
+                }
+            }
+        } else {
+            for ent in debugJointEntities { ent.isEnabled = false }
+        }
+
+        // 2. Internal SpringBone colliders
+        if debug.showsSpringBoneColliders {
+            let colliders = document.springBone.colliders
+            if debugColliderEntities.count < colliders.count {
+                var mat = UnlitMaterial(color: .orange)
+                mat.blending = .transparent(opacity: .init(floatLiteral: 0.3))
+                while debugColliderEntities.count < colliders.count {
+                    let e = ModelEntity(mesh: unitSphere, materials: [mat])
+                    e.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    e.components.set(GroundingShadowComponent(castsShadow: false))
+                    root.addChild(e)
+                    debugColliderEntities.append(e)
+
+                    let tail = ModelEntity(mesh: unitSphere, materials: [mat])
+                    tail.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    tail.components.set(GroundingShadowComponent(castsShadow: false))
+                    root.addChild(tail)
+                    debugCapsuleTailEntities.append(tail)
+                }
+            }
+            for (idx, ent) in debugColliderEntities.enumerated() {
+                let tailEnt = debugCapsuleTailEntities[idx]
+                guard idx < colliders.count else {
+                    ent.isEnabled = false
+                    tailEnt.isEnabled = false
+                    continue
+                }
+                let col = colliders[idx]
+                guard col.node >= 0, col.node < pipeline.nodeGraph.nodeCount else {
+                    ent.isEnabled = false
+                    tailEnt.isEnabled = false
+                    continue
+                }
+                let nodeMat = pipeline.nodeGraph.modelMatrices[col.node]
+                let nodeScale = nodeMat.decomposedTransform().scale
+                let maxScale = max(abs(nodeScale.x), max(abs(nodeScale.y), abs(nodeScale.z)))
+
+                switch col.shape {
+                case .sphere(let offset, let radius), .sphereInside(let offset, let radius):
+                    ent.isEnabled = true
+                    ent.position = nodeMat.transformPoint(offset)
+                    ent.scale = SIMD3<Float>(repeating: max(radius * maxScale, 0.005))
+                    tailEnt.isEnabled = false
+                case .capsule(let offset, let radius, let tail), .capsuleInside(let offset, let radius, let tail):
+                    let r = max(radius * maxScale, 0.005)
+                    ent.isEnabled = true
+                    ent.position = nodeMat.transformPoint(offset)
+                    ent.scale = SIMD3<Float>(repeating: r)
+                    tailEnt.isEnabled = true
+                    tailEnt.position = nodeMat.transformPoint(tail)
+                    tailEnt.scale = SIMD3<Float>(repeating: r)
+                case .plane(let offset, _):
+                    ent.isEnabled = true
+                    ent.position = nodeMat.transformPoint(offset)
+                    ent.scale = SIMD3<Float>(0.15, 0.004, 0.15)
+                    tailEnt.isEnabled = false
+                }
+            }
+        } else {
+            for ent in debugColliderEntities { ent.isEnabled = false }
+            for ent in debugCapsuleTailEntities { ent.isEnabled = false }
+        }
+    }
+
     private func applyFirstPersonVisibility(for viewMode: VRMComponent.ViewMode) {
         lastViewMode = viewMode
         for binding in firstPersonBindings {
@@ -497,6 +632,7 @@ final class VRMRuntimeState {
 public final class VRMSystem: System {
     private static let query = EntityQuery(where: .has(VRMComponent.self))
     private static let directionalLightQuery = EntityQuery(where: .has(DirectionalLightComponent.self))
+    private static let colliderEntityQuery = EntityQuery(where: .has(VRMSpringBoneColliderEntityComponent.self))
 
     @MainActor
     private static var isRegistered = false
@@ -518,6 +654,8 @@ public final class VRMSystem: System {
         VRMHumanoidPoseComponent.registerComponent()
         VRMAnimationComponent.registerComponent()
         VRMLightingComponent.registerComponent()
+        VRMSpringBoneColliderEntityComponent.registerComponent()
+        VRMDebugVisualizationComponent.registerComponent()
         VRMRuntimeComponent.registerComponent()
         VRMNodeTagComponent.registerComponent()
         VRMRenderMeshTagComponent.registerComponent()
@@ -527,18 +665,34 @@ public final class VRMSystem: System {
 
     public func update(context: SceneUpdateContext) {
         let dt = Float(context.deltaTime)
-        let sceneLight: VRMResolvedLighting? = MainActor.assumeIsolated {
-            Self.resolvePrimaryDirectionalLight(in: context)
+        let (sceneLight, sceneColliders): (VRMResolvedLighting?, [VRMExternalSpringBoneCollider]) = MainActor.assumeIsolated {
+            (
+                Self.resolvePrimaryDirectionalLight(in: context),
+                Self.resolveSceneExternalColliders(in: context)
+            )
         }
         for entity in context.entities(matching: Self.query, updatingSystemWhen: .rendering) {
-            guard let runtime = entity.components[VRMRuntimeComponent.self] else { continue }
+            guard let vrmComp = entity.components[VRMComponent.self],
+                  vrmComp.updateMode == .automatic,
+                  let runtime = entity.components[VRMRuntimeComponent.self]
+            else { continue }
             MainActor.assumeIsolated {
                 if runtime.state.ownerEntity !== entity,
                    let rebound = runtime.state.reboundClone(for: entity) {
                     entity.components.set(VRMRuntimeComponent(state: rebound))
-                    rebound.update(entity: entity, deltaTime: dt, sceneDirectionalLight: sceneLight)
+                    rebound.update(
+                        entity: entity,
+                        deltaTime: dt,
+                        sceneDirectionalLight: sceneLight,
+                        sceneExternalColliders: sceneColliders
+                    )
                 } else {
-                    runtime.state.update(entity: entity, deltaTime: dt, sceneDirectionalLight: sceneLight)
+                    runtime.state.update(
+                        entity: entity,
+                        deltaTime: dt,
+                        sceneDirectionalLight: sceneLight,
+                        sceneExternalColliders: sceneColliders
+                    )
                 }
             }
         }
@@ -571,6 +725,48 @@ public final class VRMSystem: System {
             return VRMResolvedLighting(direction: dir, color: rgb * intensityScale)
         }
         return nil
+    }
+
+    @MainActor
+    private static func resolveSceneExternalColliders(in context: SceneUpdateContext) -> [VRMExternalSpringBoneCollider] {
+        var result: [VRMExternalSpringBoneCollider] = []
+        for entity in context.entities(matching: Self.colliderEntityQuery, updatingSystemWhen: .rendering) {
+            guard entity.isEnabledInHierarchy,
+                  let comp = entity.components[VRMSpringBoneColliderEntityComponent.self],
+                  comp.isEnabled
+            else { continue }
+
+            let worldMat = VRMMatrix4x4(entity.transformMatrix(relativeTo: nil))
+            let s = worldMat.decomposedTransform().scale
+            let maxScale = max(abs(s.x), max(abs(s.y), abs(s.z)))
+
+            let worldShape: VRMSpringBoneColliderShape
+            switch comp.shape {
+            case .sphere(let offset, let radius):
+                worldShape = .sphere(offset: worldMat.transformPoint(offset), radius: radius * maxScale)
+            case .sphereInside(let offset, let radius):
+                worldShape = .sphereInside(offset: worldMat.transformPoint(offset), radius: radius * maxScale)
+            case .capsule(let offset, let radius, let tail):
+                worldShape = .capsule(
+                    offset: worldMat.transformPoint(offset),
+                    radius: radius * maxScale,
+                    tail: worldMat.transformPoint(tail)
+                )
+            case .capsuleInside(let offset, let radius, let tail):
+                worldShape = .capsuleInside(
+                    offset: worldMat.transformPoint(offset),
+                    radius: radius * maxScale,
+                    tail: worldMat.transformPoint(tail)
+                )
+            case .plane(let offset, let normal):
+                worldShape = .plane(
+                    offset: worldMat.transformPoint(offset),
+                    normal: vrmNormalize(worldMat.transformNormal(normal), fallback: SIMD3<Float>(0, 1, 0))
+                )
+            }
+            result.append(VRMExternalSpringBoneCollider(id: "entity_\(comp.id)", shape: worldShape))
+        }
+        return result
     }
 }
 #endif

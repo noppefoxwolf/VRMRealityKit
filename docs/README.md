@@ -17,3 +17,4 @@
 - [Metadata Pre-Loading, Thumbnails & VRM 1.0 Validation](./metadata-and-validation.md)
 - [FirstPerson Visibility & Head/Body Splitting](./first-person.md)
 - [Lighting, Bounds Margin & Shadows](./lighting-and-shadows.md)
+- [Scene Integration, Update Ordering & Debug Gizmos](./scene-integration.md)

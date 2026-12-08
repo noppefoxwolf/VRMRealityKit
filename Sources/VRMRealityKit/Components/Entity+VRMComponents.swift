@@ -47,6 +47,12 @@ public extension Entity {
         set { components[VRMLightingComponent.self] = newValue }
     }
 
+    /// Optional SpringBone debug gizmo visualization component, if present on this entity.
+    var vrmDebug: VRMDebugVisualizationComponent? {
+        get { components[VRMDebugVisualizationComponent.self] }
+        set { components[VRMDebugVisualizationComponent.self] = newValue }
+    }
+
     /// Returns the RealityKit `Entity` corresponding to the given glTF node index, if present.
     @MainActor
     func vrmNodeEntity(at nodeIndex: Int) -> Entity? {
@@ -62,6 +68,22 @@ public extension Entity {
             return nil
         }
         return state.nodeEntities[nodeIndex]
+    }
+
+    /// Manually advances the VRM simulation pipeline by `deltaTime` seconds.
+    ///
+    /// Use with `VRMComponent.updateMode = .manual` when synchronizing VRM updates directly after
+    /// ARKit, IK, or custom pose solvers in the same frame (equivalent to UniVRM `UpdateType.None`).
+    @MainActor
+    func updateVRM(deltaTime: Float) {
+        guard let runtime = components[VRMRuntimeComponent.self] else { return }
+        if runtime.state.ownerEntity !== self,
+           let rebound = runtime.state.reboundClone(for: self) {
+            components.set(VRMRuntimeComponent(state: rebound))
+            rebound.update(entity: self, deltaTime: deltaTime, sceneDirectionalLight: nil, sceneExternalColliders: [])
+        } else {
+            runtime.state.update(entity: self, deltaTime: deltaTime, sceneDirectionalLight: nil, sceneExternalColliders: [])
+        }
     }
 }
 #endif
