@@ -56,7 +56,7 @@ struct AvatarView: View {
 }
 ```
 
-`Entity.loadVRM(...)` はデフォルトで全 VRM コンポーネントと `VRMSystem` を自動登録するため、返された `Entity` をシーンに追加するだけで毎フレーム VRM 1.0 仕様の更新順序（**Humanoid → Expressions → LookAt → NodeConstraints → SpringBone**）に従って自動更新されます。アプリの初期化時に明示的に登録したい場合は `VRMSystem.registerAll()` を呼び出せます。
+> **重要（RealityKit の System 登録タイミング）**: RealityKit の `System` は `RealityView` が `Scene` を生成する**前**に登録されている必要があります。アプリ起動時（`App.init()`）に `VRMSystem.registerAll()` を 1 回呼び出しておくと、シーンに追加した VRM `Entity` が毎フレーム VRM 1.0 仕様の更新順序（**Humanoid → Expressions → LookAt → NodeConstraints → SpringBone**）に従って自動更新されます。
 
 ### サンプルアプリ（`Example.swiftpm`）
 
