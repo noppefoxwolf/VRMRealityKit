@@ -70,9 +70,7 @@ static inline float2 mtoonMatcapUV(float3 worldNormal, float3 viewDir) {
 /// - `clearcoat.scale`: `uvAnimationScrollYSpeedFactor`
 /// - `clearcoatRoughness.scale`: `uvAnimationRotationSpeedFactor`
 /// - `opacityThreshold`: `rimLightingMixFactor`
-/// - `anisotropyAngle`: normalized key light azimuth (`atan2(L.z, L.x) / (2*pi) + 0.5`)
-/// - `anisotropyLevel`: normalized key light elevation (`asin(L.y) / pi + 0.5`)
-/// - `sheen`: key light color tint (`VRMLightingComponent`)
+/// - `metallic` texture (2x1 raw RGBA): pixel 0 = key light direction (`L * 0.5 + 0.5`), pixel 1 = key light RGB (`color * 0.5`)
 [[visible]]
 void mtoonSurfaceShader(realitykit::surface_parameters params) {
     constexpr sampler texSampler(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
@@ -114,11 +112,12 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     float3 V = normalize(params.geometry().view_direction());
 
     // 3. Toon Shading Ramp + Dynamic Key Light + GI Equalization
-    float az = (float(params.material_constants().anisotropy_angle()) - 0.5f) * 6.2831853f;
-    float el = (float(params.material_constants().anisotropy_level()) - 0.5f) * 3.14159265f;
-    float cosEl = cos(el);
-    float3 L = normalize(float3(cosEl * cos(az), sin(el), cosEl * sin(az)));
-    float3 lightColor = float3(params.material_constants().sheen_color());
+    constexpr sampler nearestClamp(coord::normalized, address::clamp_to_edge, filter::nearest);
+    half4 lightDirSample = params.textures().metallic().sample(nearestClamp, float2(0.25f, 0.5f));
+    half4 lightColSample = params.textures().metallic().sample(nearestClamp, float2(0.75f, 0.5f));
+    float3 rawL = float3(lightDirSample.rgb) * 2.0f - 1.0f;
+    float3 L = (length(rawL) > 0.001f) ? normalize(rawL) : normalize(float3(0.45f, 0.75f, 0.50f));
+    float3 lightColor = float3(lightColSample.rgb) * 2.0f;
     float ndotl = dot(N, L);
     float giEq = clamp(float(params.material_constants().roughness_scale()), 0.0f, 1.0f);
 

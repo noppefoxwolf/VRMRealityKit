@@ -677,37 +677,68 @@ enum VRMMaterialRuntimeUpdater {
     }
 
     #if !os(visionOS) && canImport(Metal)
-    /// Encodes a world-space key light direction (unit vector pointing toward the light) and
-    /// RGB tint into MToon's `CustomMaterial` parameter slots (`anisotropyAngle`, `anisotropyLevel`, `sheen`).
-    static func applyLighting(
+    /// Generates a 2x1 raw RGBA8 `TextureResource` encoding key light direction (pixel 0)
+    /// and RGB tint scaled by 0.5 (pixel 1) for MToon's `metallic` texture slot.
+    static func makeLightingTexture(
         direction: SIMD3<Float>,
-        color: SIMD3<Float>,
-        to material: inout CustomMaterial
-    ) {
+        color: SIMD3<Float>
+    ) -> TextureResource? {
         let len = simd_length(direction)
         let dir = len > 1e-5 ? (direction / len) : VRMLightingComponent.defaultLightDirection
-        let az = atan2(dir.z, dir.x)
-        let el = asin(min(max(dir.y, -1.0), 1.0))
-        let normAz = az / (2.0 * Float.pi) + 0.5
-        let normEl = el / Float.pi + 0.5
-        material.anisotropyAngle = CustomMaterial.AnisotropyAngle(scale: normAz)
-        material.anisotropyLevel = CustomMaterial.AnisotropyLevel(scale: normEl)
-        let clampedColor = SIMD4<Float>(
-            min(max(color.x, 0), 2),
-            min(max(color.y, 0), 2),
-            min(max(color.z, 0), 2),
-            1.0
-        )
-        material.sheen = CustomMaterial.SheenColor(tint: VRMDefaultMaterialProvider.colorFromSIMD4(clampedColor))
+        func toByte(_ v: Float) -> UInt8 {
+            UInt8(min(max(v, 0.0), 1.0) * 255.0)
+        }
+        let bytes: [UInt8] = [
+            toByte(dir.x * 0.5 + 0.5),
+            toByte(dir.y * 0.5 + 0.5),
+            toByte(dir.z * 0.5 + 0.5),
+            255,
+            toByte(color.x * 0.5),
+            toByte(color.y * 0.5),
+            toByte(color.z * 0.5),
+            255,
+        ]
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+              let cgImage = CGImage(
+                  width: 2,
+                  height: 1,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: 8,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              )
+        else {
+            return nil
+        }
+        return try? TextureResource(image: cgImage, options: .init(semantic: .raw))
     }
 
     static func applyLighting(
         direction: SIMD3<Float>,
         color: SIMD3<Float>,
+        to material: inout CustomMaterial
+    ) {
+        guard let tex = makeLightingTexture(direction: direction, color: color) else { return }
+        material.metallic = CustomMaterial.Metallic(
+            scale: material.metallic.scale,
+            texture: CustomMaterial.Texture(tex)
+        )
+    }
+
+    static func applyLightingTexture(
+        _ texture: TextureResource,
         to material: any Material
     ) -> any Material {
         guard var custom = material as? CustomMaterial else { return material }
-        applyLighting(direction: direction, color: color, to: &custom)
+        custom.metallic = CustomMaterial.Metallic(
+            scale: custom.metallic.scale,
+            texture: CustomMaterial.Texture(texture)
+        )
         return custom
     }
     #endif

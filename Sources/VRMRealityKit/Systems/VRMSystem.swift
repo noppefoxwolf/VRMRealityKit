@@ -446,14 +446,20 @@ final class VRMRuntimeState {
         }
         lastAppliedLighting = resolved
 
+        guard let lightTex = VRMMaterialRuntimeUpdater.makeLightingTexture(
+            direction: resolved.direction,
+            color: resolved.color
+        ) else {
+            return
+        }
+
         for i in materialBindings.indices {
             var updatedBase = materialBindings[i].baseMaterials
             var changed = false
             for slotIdx in updatedBase.indices {
                 if updatedBase[slotIdx] is CustomMaterial {
-                    updatedBase[slotIdx] = VRMMaterialRuntimeUpdater.applyLighting(
-                        direction: resolved.direction,
-                        color: resolved.color,
+                    updatedBase[slotIdx] = VRMMaterialRuntimeUpdater.applyLightingTexture(
+                        lightTex,
                         to: updatedBase[slotIdx]
                     )
                     changed = true
