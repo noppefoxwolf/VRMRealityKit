@@ -218,9 +218,6 @@ public extension Entity {
                 modelEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")\(nameSuffix)"
                 modelEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: role))
 
-                let maxOrder = renderOrderOffsets.max() ?? 0
-                modelEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
-
                 if isSkinned && configuration.skinnedMeshBoundsMargin > 0 {
                     modelEntity.model?.boundsMargin = configuration.skinnedMeshBoundsMargin
                 }
@@ -233,6 +230,10 @@ public extension Entity {
                     case .pbr(let s), .unlit(let s):
                         return s.alphaMode == .blend
                     }
+                }
+                let maxOrder = renderOrderOffsets.max() ?? 0
+                if isTransparentOverlay && maxOrder != 0 {
+                    modelEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
                 }
                 modelEntity.components.set(DynamicLightShadowComponent(
                     castsShadow: configuration.castsDynamicShadow && !isTransparentOverlay
@@ -282,7 +283,6 @@ public extension Entity {
                     outlineEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: outlineRole))
                     outlineEntity.components.set(DynamicLightShadowComponent(castsShadow: false))
                     outlineEntity.components.set(GroundingShadowComponent(castsShadow: false))
-                    outlineEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(maxOrder)))
                     if isSkinned && configuration.skinnedMeshBoundsMargin > 0 {
                         outlineEntity.model?.boundsMargin = configuration.skinnedMeshBoundsMargin
                     }
