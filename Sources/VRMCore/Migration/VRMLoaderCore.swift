@@ -52,14 +52,143 @@ public enum VRMLoaderCore {
         return try load(data: data)
     }
 
-    // MARK: - VRM 1.0 Builder
+    // MARK: - Lightweight Metadata & Thumbnail Pre-Load
 
-    private static func buildFromVRM1(
-        vrm1: VRM1Extension,
+    /// Extracts VRM version, metadata, and raw thumbnail image bytes from `.vrm` data
+    /// without building full humanoid, material, expression, constraint, or SpringBone structures.
+    public static func loadMetadata(data: Data) throws -> VRMMetadataPreview {
+        let glb: GLBContainer
+        do {
+            glb = try GLBParser.parse(data)
+        } catch {
+            throw VRMError.invalidGLB(error)
+        }
+
+        let gltf: GLTFDocument
+        do {
+            gltf = try GLTFDocument.decode(from: glb.jsonChunk)
+        } catch {
+            throw VRMError.invalidJSON(String(describing: error))
+        }
+
+        let (version, meta) = try extractVersionAndMeta(from: gltf)
+        var thumbData: Data?
+        var thumbMime: String?
+        if let thumbIdx = meta.thumbnailImageIndex {
+            let reader = GLTFBufferReader(document: gltf, binaryChunk: glb.binaryChunk)
+            if let img = try? reader.readImageData(imageIndex: thumbIdx) {
+                thumbData = img.data
+                thumbMime = img.mimeType
+            }
+        }
+
+        return VRMMetadataPreview(
+            version: version,
+            meta: meta,
+            thumbnailImageData: thumbData,
+            thumbnailMimeType: thumbMime
+        )
+    }
+
+    /// Extracts VRM version, metadata, and raw thumbnail image bytes from a local `.vrm` file URL,
+    /// reading only the GLB JSON chunk and the thumbnail's `bufferView` byte range from disk.
+    public static func loadMetadata(contentsOf url: URL) throws -> VRMMetadataPreview {
+        let layout: GLBChunkLayout
+        do {
+            layout = try GLBParser.parseChunkLayout(contentsOf: url)
+        } catch let glbError as GLBError {
+            throw VRMError.invalidGLB(glbError)
+        }
+
+        let gltf: GLTFDocument
+        do {
+            gltf = try GLTFDocument.decode(from: layout.jsonChunk)
+        } catch {
+            throw VRMError.invalidJSON(String(describing: error))
+        }
+
+        let (version, meta) = try extractVersionAndMeta(from: gltf)
+        let (thumbData, thumbMime) = readThumbnailSlice(
+            from: url,
+            gltf: gltf,
+            layout: layout,
+            imageIndex: meta.thumbnailImageIndex
+        )
+
+        return VRMMetadataPreview(
+            version: version,
+            meta: meta,
+            thumbnailImageData: thumbData,
+            thumbnailMimeType: thumbMime
+        )
+    }
+
+    private static func extractVersionAndMeta(from gltf: GLTFDocument) throws -> (VRMVersion, VRMMeta) {
+        if let vrm1Raw = gltf.extensions?["VRMC_vrm"] {
+            let vrm1 = try vrm1Raw.decode(VRM1Extension.self)
+            return (.vrm1(specVersion: vrm1.specVersion), makeVRM1Meta(vrm1))
+        }
+        if let vrm0Raw = gltf.extensions?["VRM"] {
+            let vrm0 = try vrm0Raw.decode(VRM0Extension.self)
+            return (.vrm0(specVersion: vrm0.specVersion ?? "0.0"), makeVRM0Meta(vrm0, gltf: gltf))
+        }
+        throw VRMError.missingVRMExtension
+    }
+
+    private static func readThumbnailSlice(
+        from url: URL,
         gltf: GLTFDocument,
-        binaryChunk: Data?
-    ) throws -> VRMDocument {
-        let meta = VRMMeta(
+        layout: GLBChunkLayout,
+        imageIndex: Int?
+    ) -> (Data?, String?) {
+        guard let imageIndex, imageIndex >= 0, imageIndex < gltf.images.count else {
+            return (nil, nil)
+        }
+        let image = gltf.images[imageIndex]
+
+        if let uri = image.uri, uri.hasPrefix("data:") {
+            guard let commaIndex = uri.firstIndex(of: ",") else { return (nil, image.mimeType) }
+            let header = String(uri[uri.index(uri.startIndex, offsetBy: 5)..<commaIndex])
+            let mime = header.split(separator: ";").first.map(String.init) ?? image.mimeType
+            let payload = String(uri[uri.index(after: commaIndex)...])
+            let decoded = Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
+            return (decoded, mime)
+        }
+
+        guard let bvIndex = image.bufferView, bvIndex >= 0, bvIndex < gltf.bufferViews.count else {
+            return (nil, image.mimeType)
+        }
+        let view = gltf.bufferViews[bvIndex]
+        guard view.byteOffset >= 0, view.byteLength >= 0 else { return (nil, image.mimeType) }
+
+        if view.buffer >= 0, view.buffer < gltf.buffers.count,
+           let uri = gltf.buffers[view.buffer].uri, uri.hasPrefix("data:") {
+            guard let commaIndex = uri.firstIndex(of: ",") else { return (nil, image.mimeType) }
+            let payload = String(uri[uri.index(after: commaIndex)...])
+            guard let bin = Data(base64Encoded: payload, options: .ignoreUnknownCharacters),
+                  view.byteOffset + view.byteLength <= bin.count
+            else {
+                return (nil, image.mimeType)
+            }
+            return (bin.subdata(in: view.byteOffset..<(view.byteOffset + view.byteLength)), image.mimeType)
+        }
+
+        guard let binOffset = layout.binaryChunkOffset,
+              let binLength = layout.binaryChunkLength,
+              view.byteOffset + view.byteLength <= binLength,
+              let slice = try? GLBParser.readSlice(
+                  contentsOf: url,
+                  offset: binOffset + view.byteOffset,
+                  length: view.byteLength
+              )
+        else {
+            return (nil, image.mimeType)
+        }
+        return (slice, image.mimeType)
+    }
+
+    private static func makeVRM1Meta(_ vrm1: VRM1Extension) -> VRMMeta {
+        VRMMeta(
             name: vrm1.meta.name,
             version: vrm1.meta.version,
             authors: vrm1.meta.authors,
@@ -80,6 +209,77 @@ public enum VRMLoaderCore {
             modification: vrm1.meta.modification,
             otherLicenseUrl: vrm1.meta.otherLicenseUrl
         )
+    }
+
+    private static func makeVRM0Meta(_ vrm0: VRM0Extension, gltf: GLTFDocument) -> VRMMeta {
+        let m0 = vrm0.meta
+        let thumbnailImageIndex: Int? = m0?.texture.flatMap { texIdx in
+            texIdx >= 0 && texIdx < gltf.textures.count ? gltf.textures[texIdx].source : nil
+        }
+        let migratedPermission: String
+        switch m0?.allowedUserName {
+        case "Everyone": migratedPermission = "everyone"
+        case "ExplicitlyLicensedPerson": migratedPermission = "onlySeparatelyLicensedPerson"
+        default: migratedPermission = "onlyAuthor"
+        }
+
+        let migratedCommercial: String = (m0?.commercialUssageName == "Allow")
+            ? "corporation"
+            : "personalNonProfit"
+
+        let (migratedCredit, migratedRedistribution, migratedModification): (String, Bool, String)
+        switch m0?.licenseName {
+        case "CC0":
+            migratedCredit = "unnecessary"
+            migratedRedistribution = true
+            migratedModification = "allowModificationRedistribution"
+        case "CC_BY", "CC_BY_NC", "CC_BY_SA", "CC_BY_NC_SA":
+            migratedCredit = "required"
+            migratedRedistribution = true
+            migratedModification = "allowModificationRedistribution"
+        case "CC_BY_ND", "CC_BY_NC_ND":
+            migratedCredit = "required"
+            migratedRedistribution = true
+            migratedModification = "prohibited"
+        default:
+            migratedCredit = "required"
+            migratedRedistribution = false
+            migratedModification = "prohibited"
+        }
+
+        let nonEmptyOtherLicense = [m0?.otherLicenseUrl, m0?.otherPermissionUrl]
+            .compactMap { $0 }
+            .first(where: { !$0.isEmpty })
+
+        return VRMMeta(
+            name: m0?.title ?? "Untitled VRM",
+            version: m0?.version,
+            authors: m0?.author.map { [$0] } ?? [],
+            contactInformation: m0?.contactInformation,
+            references: m0?.reference.map { [$0] } ?? [],
+            thumbnailImageIndex: thumbnailImageIndex,
+            licenseURL: "https://vrm.dev/licenses/1.0/",
+            avatarPermission: migratedPermission,
+            allowExcessivelyViolentUsage: m0?.violentUssageName == "Allow",
+            allowExcessivelySexualUsage: m0?.sexualUssageName == "Allow",
+            commercialUsage: migratedCommercial,
+            allowPoliticalOrReligiousUsage: false,
+            allowAntisocialOrHateUsage: false,
+            creditNotation: migratedCredit,
+            allowRedistribution: migratedRedistribution,
+            modification: migratedModification,
+            otherLicenseUrl: nonEmptyOtherLicense
+        )
+    }
+
+    // MARK: - VRM 1.0 Builder
+
+    private static func buildFromVRM1(
+        vrm1: VRM1Extension,
+        gltf: GLTFDocument,
+        binaryChunk: Data?
+    ) throws -> VRMDocument {
+        let meta = makeVRM1Meta(vrm1)
 
         var boneMap: [VRMHumanoidBone: Int] = [:]
         for (name, bone) in vrm1.humanoid.humanBones {
@@ -404,64 +604,7 @@ public enum VRMLoaderCore {
         binaryChunk: Data?
     ) -> VRMDocument {
         // 1. Meta migration
-        let m0 = vrm0.meta
-        let thumbnailImageIndex: Int? = m0?.texture.flatMap { texIdx in
-            texIdx >= 0 && texIdx < gltf.textures.count ? gltf.textures[texIdx].source : nil
-        }
-        let migratedPermission: String
-        switch m0?.allowedUserName {
-        case "Everyone": migratedPermission = "everyone"
-        case "ExplicitlyLicensedPerson": migratedPermission = "onlySeparatelyLicensedPerson"
-        default: migratedPermission = "onlyAuthor"
-        }
-
-        let migratedCommercial: String = (m0?.commercialUssageName == "Allow")
-            ? "corporation"
-            : "personalNonProfit"
-
-        let (migratedCredit, migratedRedistribution, migratedModification): (String, Bool, String)
-        switch m0?.licenseName {
-        case "CC0":
-            migratedCredit = "unnecessary"
-            migratedRedistribution = true
-            migratedModification = "allowModificationRedistribution"
-        case "CC_BY", "CC_BY_NC", "CC_BY_SA", "CC_BY_NC_SA":
-            migratedCredit = "required"
-            migratedRedistribution = true
-            migratedModification = "allowModificationRedistribution"
-        case "CC_BY_ND", "CC_BY_NC_ND":
-            migratedCredit = "required"
-            migratedRedistribution = true
-            migratedModification = "prohibited"
-        default:
-            migratedCredit = "required"
-            migratedRedistribution = false
-            migratedModification = "prohibited"
-        }
-
-        let nonEmptyOtherLicense = [m0?.otherLicenseUrl, m0?.otherPermissionUrl]
-            .compactMap { $0 }
-            .first(where: { !$0.isEmpty })
-
-        let meta = VRMMeta(
-            name: m0?.title ?? "Untitled VRM",
-            version: m0?.version,
-            authors: m0?.author.map { [$0] } ?? [],
-            contactInformation: m0?.contactInformation,
-            references: m0?.reference.map { [$0] } ?? [],
-            thumbnailImageIndex: thumbnailImageIndex,
-            licenseURL: "https://vrm.dev/licenses/1.0/",
-            avatarPermission: migratedPermission,
-            allowExcessivelyViolentUsage: m0?.violentUssageName == "Allow",
-            allowExcessivelySexualUsage: m0?.sexualUssageName == "Allow",
-            commercialUsage: migratedCommercial,
-            allowPoliticalOrReligiousUsage: false,
-            allowAntisocialOrHateUsage: false,
-            creditNotation: migratedCredit,
-            allowRedistribution: migratedRedistribution,
-            modification: migratedModification,
-            otherLicenseUrl: nonEmptyOtherLicense
-        )
+        let meta = makeVRM0Meta(vrm0, gltf: gltf)
 
         // 2. Humanoid migration
         var boneMap: [VRMHumanoidBone: Int] = [:]

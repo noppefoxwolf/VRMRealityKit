@@ -781,3 +781,39 @@ public struct VRMDocument: Sendable {
         self.nodeConstraints = nodeConstraints
     }
 }
+
+// MARK: - Thumbnail & Metadata Preview
+
+/// Lightweight metadata and thumbnail payload extracted from a `.vrm` file without
+/// building the full `VRMDocument` or loading mesh/texture hierarchies.
+public struct VRMMetadataPreview: Sendable, Equatable {
+    public let version: VRMVersion
+    public let meta: VRMMeta
+    public let thumbnailImageData: Data?
+    public let thumbnailMimeType: String?
+
+    public init(
+        version: VRMVersion,
+        meta: VRMMeta,
+        thumbnailImageData: Data? = nil,
+        thumbnailMimeType: String? = nil
+    ) {
+        self.version = version
+        self.meta = meta
+        self.thumbnailImageData = thumbnailImageData
+        self.thumbnailMimeType = thumbnailMimeType
+    }
+}
+
+public extension VRMDocument {
+    /// Reads the raw encoded bytes (PNG/JPEG/WebP) of the avatar's thumbnail image, if present.
+    func readThumbnailImageData() -> Data? {
+        readThumbnailImage()?.data
+    }
+
+    /// Reads the raw encoded bytes and MIME type of the avatar's thumbnail image, if present.
+    func readThumbnailImage() -> (data: Data, mimeType: String?)? {
+        guard let imageIndex = meta.thumbnailImageIndex else { return nil }
+        return try? bufferReader.readImageData(imageIndex: imageIndex)
+    }
+}

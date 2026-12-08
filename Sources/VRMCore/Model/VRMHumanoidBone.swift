@@ -86,6 +86,102 @@ public enum VRMHumanoidBone: String, CaseIterable, Sendable, Equatable, Hashable
         Self.requiredBones.contains(self)
     }
 
+    /// Canonical parent bone in the VRM 1.0 humanoid skeleton hierarchy (`nil` only for `.hips`).
+    public var parentBone: VRMHumanoidBone? {
+        switch self {
+        case .hips: return nil
+        case .spine: return .hips
+        case .chest: return .spine
+        case .upperChest: return .chest
+        case .neck: return .upperChest
+        case .head: return .neck
+
+        case .leftEye, .rightEye, .jaw: return .head
+
+        case .leftShoulder: return .upperChest
+        case .leftUpperArm: return .leftShoulder
+        case .leftLowerArm: return .leftUpperArm
+        case .leftHand: return .leftLowerArm
+
+        case .rightShoulder: return .upperChest
+        case .rightUpperArm: return .rightShoulder
+        case .rightLowerArm: return .rightUpperArm
+        case .rightHand: return .rightLowerArm
+
+        case .leftUpperLeg: return .hips
+        case .leftLowerLeg: return .leftUpperLeg
+        case .leftFoot: return .leftLowerLeg
+        case .leftToes: return .leftFoot
+
+        case .rightUpperLeg: return .hips
+        case .rightLowerLeg: return .rightUpperLeg
+        case .rightFoot: return .rightLowerLeg
+        case .rightToes: return .rightFoot
+
+        case .leftThumbMetacarpal: return .leftHand
+        case .leftThumbProximal: return .leftThumbMetacarpal
+        case .leftThumbDistal: return .leftThumbProximal
+        case .leftIndexProximal: return .leftHand
+        case .leftIndexIntermediate: return .leftIndexProximal
+        case .leftIndexDistal: return .leftIndexIntermediate
+        case .leftMiddleProximal: return .leftHand
+        case .leftMiddleIntermediate: return .leftMiddleProximal
+        case .leftMiddleDistal: return .leftMiddleIntermediate
+        case .leftRingProximal: return .leftHand
+        case .leftRingIntermediate: return .leftRingProximal
+        case .leftRingDistal: return .leftRingIntermediate
+        case .leftLittleProximal: return .leftHand
+        case .leftLittleIntermediate: return .leftLittleProximal
+        case .leftLittleDistal: return .leftLittleIntermediate
+
+        case .rightThumbMetacarpal: return .rightHand
+        case .rightThumbProximal: return .rightThumbMetacarpal
+        case .rightThumbDistal: return .rightThumbProximal
+        case .rightIndexProximal: return .rightHand
+        case .rightIndexIntermediate: return .rightIndexProximal
+        case .rightIndexDistal: return .rightIndexIntermediate
+        case .rightMiddleProximal: return .rightHand
+        case .rightMiddleIntermediate: return .rightMiddleProximal
+        case .rightMiddleDistal: return .rightMiddleIntermediate
+        case .rightRingProximal: return .rightHand
+        case .rightRingIntermediate: return .rightRingProximal
+        case .rightRingDistal: return .rightRingIntermediate
+        case .rightLittleProximal: return .rightHand
+        case .rightLittleIntermediate: return .rightLittleProximal
+        case .rightLittleDistal: return .rightLittleIntermediate
+        }
+    }
+
+    /// Optional parent bone that MUST also be assigned whenever this optional bone is present
+    /// per the VRM 1.0 humanoid specification (e.g. `upperChest` requires `chest`, and distal/intermediate
+    /// finger bones require their immediate parent phalanx).
+    public var requiredOptionalParentBone: VRMHumanoidBone? {
+        switch self {
+        case .upperChest: return .chest
+        case .leftThumbProximal: return .leftThumbMetacarpal
+        case .leftThumbDistal: return .leftThumbProximal
+        case .leftIndexIntermediate: return .leftIndexProximal
+        case .leftIndexDistal: return .leftIndexIntermediate
+        case .leftMiddleIntermediate: return .leftMiddleProximal
+        case .leftMiddleDistal: return .leftMiddleIntermediate
+        case .leftRingIntermediate: return .leftRingProximal
+        case .leftRingDistal: return .leftRingIntermediate
+        case .leftLittleIntermediate: return .leftLittleProximal
+        case .leftLittleDistal: return .leftLittleIntermediate
+        case .rightThumbProximal: return .rightThumbMetacarpal
+        case .rightThumbDistal: return .rightThumbProximal
+        case .rightIndexIntermediate: return .rightIndexProximal
+        case .rightIndexDistal: return .rightIndexIntermediate
+        case .rightMiddleIntermediate: return .rightMiddleProximal
+        case .rightMiddleDistal: return .rightMiddleIntermediate
+        case .rightRingIntermediate: return .rightRingProximal
+        case .rightRingDistal: return .rightRingIntermediate
+        case .rightLittleIntermediate: return .rightLittleProximal
+        case .rightLittleDistal: return .rightLittleIntermediate
+        default: return nil
+        }
+    }
+
     /// Maps a VRM 1.0 humanoid bone name into the canonical `VRMHumanoidBone`.
     public init?(vrm1Name: String) {
         self.init(rawValue: vrm1Name)

@@ -36,6 +36,8 @@ let package = Package(
         .executableTarget(
             name: "AppModule",
             dependencies: [
+                .product(name: "VRMCore", package: "VRMRealityKit"),
+                .product(name: "VRMCore_SwiftUI", package: "VRMRealityKit"),
                 .product(name: "VRMRealityKit", package: "VRMRealityKit"),
             ],
             path: ".",

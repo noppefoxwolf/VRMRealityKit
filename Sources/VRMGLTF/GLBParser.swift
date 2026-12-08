@@ -24,6 +24,29 @@ public struct GLBContainer: Sendable, Equatable {
     }
 }
 
+/// Header-only GLB layout containing the JSON chunk and the byte offset/length of the BIN chunk
+/// without loading the entire BIN payload into memory.
+public struct GLBChunkLayout: Sendable, Equatable {
+    public let version: UInt32
+    public let jsonChunk: Data
+    /// Byte offset in the source file where the BIN chunk payload begins, or `nil` if absent.
+    public let binaryChunkOffset: Int?
+    /// Byte length of the BIN chunk payload, or `nil` if absent.
+    public let binaryChunkLength: Int?
+
+    public init(
+        version: UInt32,
+        jsonChunk: Data,
+        binaryChunkOffset: Int?,
+        binaryChunkLength: Int?
+    ) {
+        self.version = version
+        self.jsonChunk = jsonChunk
+        self.binaryChunkOffset = binaryChunkOffset
+        self.binaryChunkLength = binaryChunkLength
+    }
+}
+
 /// Parses glTF 2.0 binary containers (`.glb` / `.vrm`) per the Khronos glTF 2.0 specification.
 public enum GLBParser {
     public static let gltfMagic: UInt32 = 0x46546C67 // "glTF"
@@ -101,6 +124,119 @@ public enum GLBParser {
             jsonChunk: resolvedJSON,
             binaryChunk: binaryChunk
         )
+    }
+
+    /// Reads only the GLB header, JSON chunk, and BIN chunk offset/length from a local file URL
+    /// without loading the BIN chunk payload into memory.
+    public static func parseChunkLayout(contentsOf url: URL) throws -> GLBChunkLayout {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+
+        let fileSize = Int(try handle.seekToEnd())
+        try handle.seek(toOffset: 0)
+
+        guard fileSize >= headerSize else {
+            throw GLBError.truncatedHeader
+        }
+        guard let headerData = try handle.read(upToCount: headerSize), headerData.count == headerSize else {
+            throw GLBError.truncatedHeader
+        }
+
+        let magic = readUInt32LE(headerData, at: 0)
+        guard magic == gltfMagic else {
+            throw GLBError.invalidMagic(magic)
+        }
+
+        let version = readUInt32LE(headerData, at: 4)
+        guard version == supportedVersion else {
+            throw GLBError.unsupportedVersion(version)
+        }
+
+        let declaredLength = readUInt32LE(headerData, at: 8)
+        guard Int(declaredLength) <= fileSize, Int(declaredLength) >= headerSize else {
+            throw GLBError.lengthMismatch(declared: declaredLength, actual: fileSize)
+        }
+
+        let limit = Int(declaredLength)
+        var offset = headerSize
+        var jsonChunk: Data?
+        var binaryChunkOffset: Int?
+        var binaryChunkLength: Int?
+        var chunkIndex = 0
+
+        while offset < limit {
+            guard offset + chunkHeaderSize <= limit else {
+                throw GLBError.truncatedChunkHeader(offset: offset)
+            }
+            try handle.seek(toOffset: UInt64(offset))
+            guard let chunkHeader = try handle.read(upToCount: chunkHeaderSize),
+                  chunkHeader.count == chunkHeaderSize
+            else {
+                throw GLBError.truncatedChunkHeader(offset: offset)
+            }
+
+            let chunkLength = readUInt32LE(chunkHeader, at: 0)
+            let chunkType = readUInt32LE(chunkHeader, at: 4)
+            offset += chunkHeaderSize
+
+            let remaining = limit - offset
+            guard Int(chunkLength) <= remaining else {
+                throw GLBError.truncatedChunkPayload(
+                    offset: offset,
+                    declaredLength: chunkLength,
+                    remaining: remaining
+                )
+            }
+
+            if chunkIndex == 0 {
+                guard chunkType == jsonChunkType else {
+                    throw GLBError.missingJSONChunk
+                }
+                guard let data = try handle.read(upToCount: Int(chunkLength)),
+                      data.count == Int(chunkLength)
+                else {
+                    throw GLBError.truncatedChunkPayload(
+                        offset: offset,
+                        declaredLength: chunkLength,
+                        remaining: remaining
+                    )
+                }
+                jsonChunk = data
+            } else if chunkType == binaryChunkType && binaryChunkOffset == nil {
+                binaryChunkOffset = offset
+                binaryChunkLength = Int(chunkLength)
+                break
+            }
+
+            offset += Int(chunkLength)
+            chunkIndex += 1
+        }
+
+        guard let resolvedJSON = jsonChunk else {
+            throw GLBError.missingJSONChunk
+        }
+
+        return GLBChunkLayout(
+            version: version,
+            jsonChunk: resolvedJSON,
+            binaryChunkOffset: binaryChunkOffset,
+            binaryChunkLength: binaryChunkLength
+        )
+    }
+
+    /// Reads a specific byte range from a local file without loading the rest of the file.
+    public static func readSlice(contentsOf url: URL, offset: Int, length: Int) throws -> Data {
+        guard offset >= 0, length >= 0 else {
+            throw GLBError.truncatedChunkPayload(offset: offset, declaredLength: UInt32(max(0, length)), remaining: 0)
+        }
+        if length == 0 { return Data() }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(offset))
+        guard let data = try handle.read(upToCount: length), data.count == length else {
+            throw GLBError.truncatedChunkPayload(offset: offset, declaredLength: UInt32(length), remaining: 0)
+        }
+        return data
     }
 
     private static func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {

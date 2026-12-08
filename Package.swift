@@ -18,6 +18,10 @@ let package = Package(
             targets: ["VRMCore"]
         ),
         .library(
+            name: "VRMCore_SwiftUI",
+            targets: ["VRMCore_SwiftUI"]
+        ),
+        .library(
             name: "VRMRealityKit",
             targets: ["VRMRealityKit"]
         ),
@@ -32,6 +36,13 @@ let package = Package(
         .target(
             name: "VRMCore",
             dependencies: ["VRMGLTF"],
+            swiftSettings: [
+                .enableUpcomingFeature("ExistentialAny"),
+            ]
+        ),
+        .target(
+            name: "VRMCore_SwiftUI",
+            dependencies: ["VRMCore"],
             swiftSettings: [
                 .enableUpcomingFeature("ExistentialAny"),
             ]
@@ -53,6 +64,10 @@ let package = Package(
         .testTarget(
             name: "VRMCoreTests",
             dependencies: ["VRMCore", "VRMGLTF"]
+        ),
+        .testTarget(
+            name: "VRMCore_SwiftUITests",
+            dependencies: ["VRMCore_SwiftUI", "VRMCore", "VRMGLTF"]
         ),
     ]
 )

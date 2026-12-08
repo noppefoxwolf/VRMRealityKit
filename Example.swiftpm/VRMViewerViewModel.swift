@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import RealityKit
 import simd
+import VRMCore
 import VRMRealityKit
 
 enum BundledSample: String, CaseIterable, Identifiable {
@@ -58,6 +59,7 @@ final class VRMViewerViewModel {
     // MARK: - Loaded Avatar State
 
     private(set) var avatar: Entity?
+    private(set) var validationReport: VRMValidationReport?
     private(set) var isLoading = false
     private(set) var errorMessage: String?
     private(set) var currentSourceName = "Seed-san.vrm"
@@ -255,6 +257,7 @@ final class VRMViewerViewModel {
             }
             avatarAnchor.addChild(loadedAvatar)
             avatar = loadedAvatar
+            validationReport = loadedAvatar.vrm.map { VRMValidator.validate($0.document) }
 
             reapplyComponentState()
             isLoading = false

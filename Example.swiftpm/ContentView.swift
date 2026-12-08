@@ -1,6 +1,8 @@
 import RealityKit
 import SwiftUI
 import UniformTypeIdentifiers
+import VRMCore
+import VRMCore_SwiftUI
 import VRMRealityKit
 
 struct ContentView: View {
@@ -370,6 +372,28 @@ private struct ControlsSheetView: View {
 
                 if let vrm = viewModel.vrm {
                     Section("Model Info & License") {
+                        if let thumb = vrm.document.thumbnailImage() {
+                            HStack(spacing: 12) {
+                                thumb
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 64, height: 64)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(vrm.meta.name)
+                                        .font(.headline)
+                                    if let version = vrm.meta.version, !version.isEmpty {
+                                        Text("Version \(version)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(viewModel.versionLabel)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
                         LabeledContent("Name", value: vrm.meta.name)
                         LabeledContent("Format", value: viewModel.versionLabel)
                         LabeledContent("LookAt Type", value: viewModel.lookAtModeLabel)
@@ -385,6 +409,33 @@ private struct ControlsSheetView: View {
                         }
                         if let licenseString = vrm.meta.licenseURL, let licenseURL = URL(string: licenseString) {
                             Link("License: \(licenseString)", destination: licenseURL)
+                        }
+                    }
+
+                    if let report = viewModel.validationReport {
+                        Section("VRM 1.0 Validation") {
+                            HStack {
+                                Image(systemName: report.isValid ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(report.isValid ? .green : .orange)
+                                Text(report.isValid ? "Valid" : "Validation Issues Found")
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                                Text("\(report.errors.count)E / \(report.warnings.count)W")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !report.issues.isEmpty {
+                                ForEach(Array(report.issues.enumerated()), id: \.offset) { _, issue in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(issue.code)
+                                            .font(.caption.monospaced().weight(.semibold))
+                                            .foregroundStyle(issue.severity == .error ? .red : .orange)
+                                        Text(issue.message)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
