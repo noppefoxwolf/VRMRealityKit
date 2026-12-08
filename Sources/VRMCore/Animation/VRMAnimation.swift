@@ -3,11 +3,16 @@ import VRMGLTF
 
 // MARK: - VRMC_vrm_animation-1.0 Schema
 
+public struct VRM1AnimationLookAt: Sendable, Equatable, Codable {
+    public let node: Int?
+    public let offsetFromHeadBone: [Float]?
+}
+
 public struct VRM1AnimationExtension: Sendable, Equatable, Codable {
     public let specVersion: String
     public let humanoid: VRM1AnimationHumanoid?
     public let expressions: VRM1AnimationExpressions?
-    public let lookAt: VRM1AnimationNodeRef?
+    public let lookAt: VRM1AnimationLookAt?
 }
 
 public struct VRM1AnimationHumanoid: Sendable, Equatable, Codable {
@@ -161,7 +166,30 @@ public struct VRMAnimationClip: Sendable, Equatable {
     public let hipsTranslationTrack: VRMVec3Track?
     public let humanoidRotationTracks: [VRMHumanoidBone: VRMQuatTrack]
     public let expressionTracks: [VRMExpressionKey: VRMVec3Track]
+    public let lookAtRotationTrack: VRMQuatTrack?
     public let lookAtTranslationTrack: VRMVec3Track?
+
+    public init(
+        name: String?,
+        duration: Float,
+        hipsHeight: Float,
+        hipsRestTranslation: SIMD3<Float>,
+        hipsTranslationTrack: VRMVec3Track?,
+        humanoidRotationTracks: [VRMHumanoidBone: VRMQuatTrack],
+        expressionTracks: [VRMExpressionKey: VRMVec3Track],
+        lookAtRotationTrack: VRMQuatTrack? = nil,
+        lookAtTranslationTrack: VRMVec3Track? = nil
+    ) {
+        self.name = name
+        self.duration = duration
+        self.hipsHeight = hipsHeight
+        self.hipsRestTranslation = hipsRestTranslation
+        self.hipsTranslationTrack = hipsTranslationTrack
+        self.humanoidRotationTracks = humanoidRotationTracks
+        self.expressionTracks = expressionTracks
+        self.lookAtRotationTrack = lookAtRotationTrack
+        self.lookAtTranslationTrack = lookAtTranslationTrack
+    }
 }
 
 public enum VRMALoader {
@@ -171,6 +199,20 @@ public enum VRMALoader {
     }
 
     public static func load(data: Data) throws -> VRMAnimationClip {
+        let clips = try loadAll(data: data)
+        guard let first = clips.first else {
+            throw VRMAError.missingAnimation
+        }
+        return first
+    }
+
+    public static func loadAll(contentsOf url: URL) throws -> [VRMAnimationClip] {
+        let data = try Data(contentsOf: url)
+        return try loadAll(data: data)
+    }
+
+    /// Decodes all animation clips contained in a `.vrma` (`VRMC_vrm_animation-1.0`) GLB payload.
+    public static func loadAll(data: Data) throws -> [VRMAnimationClip] {
         let glb: GLBContainer
         do {
             glb = try GLBParser.parse(data)
@@ -189,17 +231,40 @@ public enum VRMALoader {
             throw VRMAError.missingVRMAExtension
         }
         let ext = try extRaw.decode(VRM1AnimationExtension.self)
-        guard let anim = gltf.animations.first else {
+        guard !gltf.animations.isEmpty else {
             throw VRMAError.missingAnimation
         }
 
         let reader = GLTFBufferReader(document: gltf, binaryChunk: glb.binaryChunk)
 
-        // Reverse lookup tables: nodeIndex -> bone / expression
+        // Build source rest node graph to normalize source rest rotations and compute model-space hips height
+        var restTransforms: [VRMTransform] = []
+        restTransforms.reserveCapacity(gltf.nodes.count)
+        var parents = [Int?](repeating: nil, count: gltf.nodes.count)
+        var children = [[Int]](repeating: [], count: gltf.nodes.count)
+        for (idx, node) in gltf.nodes.enumerated() {
+            let transform: VRMTransform
+            if let mat = node.matrix, mat.count == 16 {
+                transform = VRMMatrix4x4(columnMajor: mat).decomposedTransform()
+            } else {
+                let t = node.translation.flatMap { $0.count >= 3 ? SIMD3<Float>($0[0], $0[1], $0[2]) : nil } ?? .zero
+                let r = node.rotation.map { VRMQuaternion(array: $0).normalized } ?? .identity
+                let s = node.scale.flatMap { $0.count >= 3 ? SIMD3<Float>($0[0], $0[1], $0[2]) : nil } ?? SIMD3<Float>(1, 1, 1)
+                transform = VRMTransform(translation: t, rotation: r, scale: s)
+            }
+            restTransforms.append(transform)
+            for c in node.children where c >= 0 && c < gltf.nodes.count {
+                parents[c] = idx
+                children[idx].append(c)
+            }
+        }
+        let restGraph = VRMNodeGraph(restTransforms: restTransforms, parents: parents, children: children)
+
+        // Reverse lookup tables (ignoring spec-forbidden leftEye/rightEye and look* presets)
         var nodeToBone: [Int: VRMHumanoidBone] = [:]
         var hipsNode: Int?
         for (name, ref) in ext.humanoid?.humanBones ?? [:] {
-            if let bone = VRMHumanoidBone(vrmName: name) {
+            if let bone = VRMHumanoidBone(vrm1Name: name), bone != .leftEye && bone != .rightEye {
                 nodeToBone[ref.node] = bone
                 if bone == .hips { hipsNode = ref.node }
             }
@@ -207,7 +272,7 @@ public enum VRMALoader {
 
         var nodeToExpression: [Int: VRMExpressionKey] = [:]
         for (name, ref) in ext.expressions?.preset ?? [:] {
-            if let preset = VRMExpressionPreset(rawValue: name) {
+            if let preset = VRMExpressionPreset(rawValue: name), !preset.isLookAt {
                 nodeToExpression[ref.node] = .preset(preset)
             }
         }
@@ -217,68 +282,111 @@ public enum VRMALoader {
 
         let lookAtNode = ext.lookAt?.node
 
-        // Rest hips translation & height
+        // World/model-space rest hips position & height via FK
         let hipsRestTranslation: SIMD3<Float>
-        if let hIdx = hipsNode, hIdx >= 0, hIdx < gltf.nodes.count,
-           let t = gltf.nodes[hIdx].translation, t.count >= 3 {
-            hipsRestTranslation = SIMD3<Float>(t[0], t[1], t[2])
+        let hipsParentModelMatrix: VRMMatrix4x4
+        if let hIdx = hipsNode, hIdx >= 0, hIdx < restGraph.nodeCount {
+            hipsRestTranslation = restGraph.modelMatrices[hIdx].transformPoint(.zero)
+            if let pIdx = restGraph.parents[hIdx], pIdx >= 0, pIdx < restGraph.nodeCount {
+                hipsParentModelMatrix = restGraph.modelMatrices[pIdx]
+            } else {
+                hipsParentModelMatrix = .identity
+            }
         } else {
             hipsRestTranslation = SIMD3<Float>(0, 1.0, 0)
+            hipsParentModelMatrix = .identity
         }
         let hipsHeight = max(abs(hipsRestTranslation.y), 1e-4)
 
-        var duration: Float = 0
-        var hipsTranslationTrack: VRMVec3Track?
-        var humanoidRotationTracks: [VRMHumanoidBone: VRMQuatTrack] = [:]
-        var expressionTracks: [VRMExpressionKey: VRMVec3Track] = [:]
-        var lookAtTrack: VRMVec3Track?
+        var clips: [VRMAnimationClip] = []
+        clips.reserveCapacity(gltf.animations.count)
 
-        for channel in anim.channels {
-            guard let targetNode = channel.target.node,
-                  channel.sampler >= 0, channel.sampler < anim.samplers.count else {
-                continue
-            }
-            let sampler = anim.samplers[channel.sampler]
-            let times = try reader.readFloatScalars(accessorIndex: sampler.input)
-            if let maxT = times.last {
-                duration = max(duration, maxT)
-            }
+        for anim in gltf.animations {
+            var duration: Float = 0
+            var hipsTranslationTrack: VRMVec3Track?
+            var humanoidRotationTracks: [VRMHumanoidBone: VRMQuatTrack] = [:]
+            var expressionTracks: [VRMExpressionKey: VRMVec3Track] = [:]
+            var lookAtRotationTrack: VRMQuatTrack?
+            var lookAtTranslationTrack: VRMVec3Track?
 
-            switch channel.target.path {
-            case .rotation:
-                if let bone = nodeToBone[targetNode] {
+            for channel in anim.channels {
+                guard let targetNode = channel.target.node,
+                      channel.sampler >= 0, channel.sampler < anim.samplers.count else {
+                    continue
+                }
+                let sampler = anim.samplers[channel.sampler]
+                let times = try reader.readFloatScalars(accessorIndex: sampler.input)
+                if let maxT = times.last {
+                    duration = max(duration, maxT)
+                }
+
+                switch channel.target.path {
+                case .rotation:
                     let rawQuats = try reader.readVec4(accessorIndex: sampler.output)
-                    let quats = rawQuats.map { VRMQuaternion(x: $0.x, y: $0.y, z: $0.z, w: $0.w) }
-                    humanoidRotationTracks[bone] = VRMQuatTrack(
-                        times: times,
-                        values: quats,
-                        interpolation: sampler.interpolation
-                    )
+                    if let bone = nodeToBone[targetNode], targetNode >= 0, targetNode < restGraph.nodeCount {
+                        // Normalize source local rotation into VRM 1.0 Normalized Pose Space:
+                        // q_norm = W_src * L_src^-1 * q_local * W_src^-1
+                        let wSrc = restGraph.worldRotations[targetNode].normalized
+                        let lSrcInv = restGraph.restTransforms[targetNode].rotation.normalized.inverse
+                        let prefix = (wSrc * lSrcInv).normalized
+                        let wSrcInv = wSrc.inverse
+                        let quats = rawQuats.map { q -> VRMQuaternion in
+                            let qLocal = VRMQuaternion(x: q.x, y: q.y, z: q.z, w: q.w).normalized
+                            return (prefix * qLocal * wSrcInv).normalized
+                        }
+                        humanoidRotationTracks[bone] = VRMQuatTrack(
+                            times: times,
+                            values: quats,
+                            interpolation: sampler.interpolation
+                        )
+                    } else if targetNode == lookAtNode {
+                        let quats = rawQuats.map { VRMQuaternion(x: $0.x, y: $0.y, z: $0.z, w: $0.w).normalized }
+                        lookAtRotationTrack = VRMQuatTrack(
+                            times: times,
+                            values: quats,
+                            interpolation: sampler.interpolation
+                        )
+                    }
+                case .translation:
+                    let vecs = try reader.readVec3(accessorIndex: sampler.output)
+                    if targetNode == hipsNode {
+                        let modelVecs = vecs.map { hipsParentModelMatrix.transformPoint($0) }
+                        hipsTranslationTrack = VRMVec3Track(
+                            times: times,
+                            values: modelVecs,
+                            interpolation: sampler.interpolation
+                        )
+                    } else if let exprKey = nodeToExpression[targetNode] {
+                        expressionTracks[exprKey] = VRMVec3Track(
+                            times: times,
+                            values: vecs,
+                            interpolation: sampler.interpolation
+                        )
+                    } else if targetNode == lookAtNode {
+                        lookAtTranslationTrack = VRMVec3Track(
+                            times: times,
+                            values: vecs,
+                            interpolation: sampler.interpolation
+                        )
+                    }
+                case .scale, .weights:
+                    break
                 }
-            case .translation:
-                let vecs = try reader.readVec3(accessorIndex: sampler.output)
-                let track = VRMVec3Track(times: times, values: vecs, interpolation: sampler.interpolation)
-                if targetNode == hipsNode {
-                    hipsTranslationTrack = track
-                } else if let exprKey = nodeToExpression[targetNode] {
-                    expressionTracks[exprKey] = track
-                } else if targetNode == lookAtNode {
-                    lookAtTrack = track
-                }
-            case .scale, .weights:
-                break
             }
+
+            clips.append(VRMAnimationClip(
+                name: anim.name,
+                duration: duration,
+                hipsHeight: hipsHeight,
+                hipsRestTranslation: hipsRestTranslation,
+                hipsTranslationTrack: hipsTranslationTrack,
+                humanoidRotationTracks: humanoidRotationTracks,
+                expressionTracks: expressionTracks,
+                lookAtRotationTrack: lookAtRotationTrack,
+                lookAtTranslationTrack: lookAtTranslationTrack
+            ))
         }
 
-        return VRMAnimationClip(
-            name: anim.name,
-            duration: duration,
-            hipsHeight: hipsHeight,
-            hipsRestTranslation: hipsRestTranslation,
-            hipsTranslationTrack: hipsTranslationTrack,
-            humanoidRotationTracks: humanoidRotationTracks,
-            expressionTracks: expressionTracks,
-            lookAtTranslationTrack: lookAtTrack
-        )
+        return clips
     }
 }

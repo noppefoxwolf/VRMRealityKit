@@ -40,7 +40,8 @@ public struct VRMUpdatePipeline: Sendable {
             lookAt: document.lookAt,
             headNode: document.humanoid.nodeIndex(for: .head),
             leftEyeNode: document.humanoid.nodeIndex(for: .leftEye),
-            rightEyeNode: document.humanoid.nodeIndex(for: .rightEye)
+            rightEyeNode: document.humanoid.nodeIndex(for: .rightEye),
+            restGraph: graph
         )
         self.constraints = try VRMNodeConstraintRuntime(constraints: document.nodeConstraints, nodeParents: graph.parents)
         self.springBone = VRMSpringBoneRuntime(
@@ -89,7 +90,9 @@ public struct VRMUpdatePipeline: Sendable {
 
         // 3. Expressions pre-pass (for overrideLookAt) + LookAt + final Expressions evaluation
         let preEval = expressions.evaluate()
-        let lookAtExprWeights = lookAt.apply(to: &nodeGraph, multiplier: preEval.lookAtMultiplier)
+        // In .expression mode, pass multiplier: 1.0 so VRMExpressionRuntime applies lookAtMultiplier once (and enforces isBinary)
+        let lookAtApplyMultiplier: Float = (lookAt.lookAt.type == .expression) ? 1.0 : preEval.lookAtMultiplier
+        let lookAtExprWeights = lookAt.apply(to: &nodeGraph, multiplier: lookAtApplyMultiplier)
         let finalEval = lookAtExprWeights.isEmpty
             ? preEval
             : expressions.evaluate(additionalLookAtWeights: lookAtExprWeights)

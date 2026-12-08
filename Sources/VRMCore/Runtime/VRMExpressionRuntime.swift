@@ -87,24 +87,39 @@ public struct VRMExpressionRuntime: Sendable {
             }
         }
 
-        // Merge LookAt expression weights (if LookAt is in expression mode)
+        // Merge LookAt expression weights (respecting isBinary if configured on the LookAt expression)
         for (preset, w) in additionalLookAtWeights where w > 0 {
             let key = VRMExpressionKey.preset(preset)
             let existing = quantizedWeights[key] ?? 0
-            quantizedWeights[key] = min(max(existing + w, 0), 1)
+            let combined = min(max(existing + w, 0), 1)
+            if let expr = expressions[key], expr.isBinary {
+                quantizedWeights[key] = combined > 0.5 ? 1.0 : 0.0
+            } else {
+                quantizedWeights[key] = combined
+            }
         }
 
-        // 2. Apply category multipliers
+        // 2. Apply category multipliers (per VRMC_vrm-1.0, binary expressions MUST suppress to 0.0 on any override)
         var effectiveWeights: [VRMExpressionKey: Float] = [:]
         for (key, w) in quantizedWeights {
-            var finalW = w
+            let multiplier: Float
             if isBlinkKey(key) {
-                finalW *= blinkMultiplier
+                multiplier = blinkMultiplier
             } else if isLookAtKey(key) {
-                finalW *= lookAtMultiplier
+                multiplier = lookAtMultiplier
             } else if isMouthKey(key) {
-                finalW *= mouthMultiplier
+                multiplier = mouthMultiplier
+            } else {
+                multiplier = 1.0
             }
+
+            let finalW: Float
+            if let expr = expressions[key], expr.isBinary {
+                finalW = (multiplier < 1.0) ? 0.0 : w
+            } else {
+                finalW = w * multiplier
+            }
+
             if finalW > 0 {
                 effectiveWeights[key] = min(max(finalW, 0), 1)
             }

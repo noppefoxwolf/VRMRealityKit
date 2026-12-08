@@ -7,23 +7,41 @@ import Foundation
 /// regardless of the avatar's bind-pose bone orientations or proportions.
 public struct VRMNormalizedRig: Sendable {
     public let humanoid: VRMHumanoid
-    /// Initial world rotations of every node in the model's rest T-pose.
+    /// Initial model-space rotations of every node in the model's rest T-pose.
     public let restWorldRotations: [VRMQuaternion]
-    /// Initial world-space height (Y coordinate) of the hips bone in rest pose.
+    /// Initial model-space height (Y coordinate) of the hips bone in rest pose.
     public let restHipsHeight: Float
+    /// Model-space matrix of the hips bone's parent node in rest pose (for transforming model-space hips deltas).
+    public let restHipsParentModelMatrix: VRMMatrix4x4
 
     /// Normalized local rotations per humanoid bone (identity = T-pose).
     public private(set) var normalizedRotations: [VRMHumanoidBone: VRMQuaternion] = [:]
     /// Model-space hips translation delta (already scaled by hips height ratio).
     public private(set) var scaledHipsTranslationDelta: SIMD3<Float> = .zero
 
+    /// Optional bones whose normalized rotations should be composed onto present child bones if missing on the avatar.
+    private static let optionalBoneCompositionMap: [(optional: VRMHumanoidBone, children: [VRMHumanoidBone])] = [
+        (.chest, [.upperChest, .neck, .leftShoulder, .rightShoulder]),
+        (.upperChest, [.neck, .leftShoulder, .rightShoulder]),
+        (.neck, [.head]),
+        (.leftShoulder, [.leftUpperArm]),
+        (.rightShoulder, [.rightUpperArm]),
+    ]
+
     public init(humanoid: VRMHumanoid, restGraph: VRMNodeGraph) {
         self.humanoid = humanoid
         self.restWorldRotations = restGraph.worldRotations
-        if let hipsIdx = humanoid.nodeIndex(for: .hips), hipsIdx < restGraph.nodeCount {
-            self.restHipsHeight = max(abs(restGraph.worldPosition(of: hipsIdx).y), 1e-4)
+        if let hipsIdx = humanoid.nodeIndex(for: .hips), hipsIdx >= 0, hipsIdx < restGraph.nodeCount {
+            let hipsModelPos = restGraph.modelMatrices[hipsIdx].transformPoint(.zero)
+            self.restHipsHeight = max(abs(hipsModelPos.y), 1e-4)
+            if let parentIdx = restGraph.parents[hipsIdx], parentIdx >= 0, parentIdx < restGraph.nodeCount {
+                self.restHipsParentModelMatrix = restGraph.modelMatrices[parentIdx]
+            } else {
+                self.restHipsParentModelMatrix = .identity
+            }
         } else {
             self.restHipsHeight = 1.0
+            self.restHipsParentModelMatrix = .identity
         }
     }
 
@@ -50,7 +68,20 @@ public struct VRMNormalizedRig: Sendable {
     /// Exact retargeting formula:
     /// `localRot(B) = restParentWorldRot(B).inverse * normalizedRot(B) * restWorldRot(B)`
     public func apply(to graph: inout VRMNodeGraph) {
-        for (bone, normRot) in normalizedRotations {
+        // Compose rotations from missing optional bones onto their immediate humanoid children
+        var effectiveRotations = normalizedRotations
+        for entry in Self.optionalBoneCompositionMap {
+            guard humanoid.nodeIndex(for: entry.optional) == nil,
+                  let missingRot = effectiveRotations.removeValue(forKey: entry.optional) else {
+                continue
+            }
+            for child in entry.children {
+                let existing = effectiveRotations[child] ?? .identity
+                effectiveRotations[child] = (missingRot * existing).normalized
+            }
+        }
+
+        for (bone, normRot) in effectiveRotations {
             guard let nodeIdx = humanoid.nodeIndex(for: bone),
                   nodeIdx >= 0, nodeIdx < graph.nodeCount,
                   nodeIdx < restWorldRotations.count else {
@@ -67,8 +98,9 @@ public struct VRMNormalizedRig: Sendable {
             graph.localTransforms[nodeIdx].rotation = modelLocalRot
         }
 
-        if let hipsIdx = humanoid.nodeIndex(for: .hips), hipsIdx < graph.nodeCount {
-            graph.localTransforms[hipsIdx].translation = graph.restTransforms[hipsIdx].translation + scaledHipsTranslationDelta
+        if let hipsIdx = humanoid.nodeIndex(for: .hips), hipsIdx >= 0, hipsIdx < graph.nodeCount {
+            let localDelta = restHipsParentModelMatrix.inverse.transformDirection(scaledHipsTranslationDelta)
+            graph.localTransforms[hipsIdx].translation = graph.restTransforms[hipsIdx].translation + localDelta
         }
 
         graph.updateWorldTransforms()

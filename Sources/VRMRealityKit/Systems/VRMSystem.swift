@@ -235,9 +235,10 @@ final class VRMRuntimeState {
 
             for (slotIdx, matIdx) in binding.materialIndices.enumerated() {
                 guard matIdx >= 0, matIdx < document.materials.count else { continue }
-                for colorOverride in eval.materialColorOverrides where colorOverride.material == matIdx {
-                    updated[slotIdx] = VRMMaterialRuntimeUpdater.applyColorOverride(
-                        colorOverride,
+                let slotOverrides = eval.materialColorOverrides.filter { $0.material == matIdx }
+                if !slotOverrides.isEmpty {
+                    updated[slotIdx] = VRMMaterialRuntimeUpdater.applyColorOverrides(
+                        slotOverrides,
                         to: updated[slotIdx],
                         baseMaterial: document.materials[matIdx]
                     )
@@ -246,7 +247,8 @@ final class VRMRuntimeState {
                 if let uvOverride = eval.textureTransformOverrides[matIdx] {
                     updated[slotIdx] = VRMMaterialRuntimeUpdater.applyTextureTransform(
                         uvOverride,
-                        to: updated[slotIdx]
+                        to: updated[slotIdx],
+                        baseMaterial: document.materials[matIdx]
                     )
                     changed = true
                 }

@@ -421,42 +421,44 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
 /// Applies runtime Expression material color & texture transform overrides onto RealityKit `Material`s.
 @MainActor
 enum VRMMaterialRuntimeUpdater {
-    static func applyColorOverride(
-        _ override: VRMMaterialColorOverride,
+    static func applyColorOverrides(
+        _ overrides: [VRMMaterialColorOverride],
         to material: any Material,
         baseMaterial: VRMMaterial
     ) -> any Material {
-        let w = min(max(override.weight, 0), 1)
-        guard w > 0 else { return material }
-
         let baseColor: SIMD4<Float>
         switch baseMaterial {
         case .mtoon(let m): baseColor = m.baseColorFactor
         case .pbr(let s), .unlit(let s): baseColor = s.baseColorFactor
         }
 
-        let blended = baseColor + (override.targetValue - baseColor) * w
+        // Accumulate deltas per VRMC_vrm-1.0: Base + sum((Target - Base) * Weight)
+        var colorDelta = SIMD4<Float>.zero
+        var hasColorOverride = false
+        for override in overrides where override.type == .color {
+            let w = min(max(override.weight, 0), 1)
+            guard w > 0 else { continue }
+            colorDelta += (override.targetValue - baseColor) * w
+            hasColorOverride = true
+        }
+        guard hasColorOverride else { return material }
+
+        let blended = baseColor + colorDelta
         let tint = VRMDefaultMaterialProvider.colorFromSIMD4(blended)
 
         #if !os(visionOS) && canImport(Metal)
         if var custom = material as? CustomMaterial {
-            if override.type == .color {
-                custom.baseColor.tint = tint
-            }
+            custom.baseColor.tint = tint
             return custom
         }
         #endif
 
         if var pbr = material as? PhysicallyBasedMaterial {
-            if override.type == .color {
-                pbr.baseColor.tint = tint
-            }
+            pbr.baseColor.tint = tint
             return pbr
         }
         if var unlit = material as? UnlitMaterial {
-            if override.type == .color {
-                unlit.color.tint = tint
-            }
+            unlit.color.tint = tint
             return unlit
         }
         return material
@@ -464,11 +466,23 @@ enum VRMMaterialRuntimeUpdater {
 
     static func applyTextureTransform(
         _ transform: VRMTextureTransformOverride,
-        to material: any Material
+        to material: any Material,
+        baseMaterial: VRMMaterial
     ) -> any Material {
+        let baseScale: SIMD2<Float>
+        let baseOffset: SIMD2<Float>
+        if case .mtoon(let m) = baseMaterial {
+            baseScale = m.textureScale
+            baseOffset = m.textureOffset
+        } else {
+            baseScale = SIMD2<Float>(1, 1)
+            baseOffset = .zero
+        }
+        let composedScale = SIMD2<Float>(baseScale.x * transform.scale.x, baseScale.y * transform.scale.y)
+        let composedOffset = baseOffset + transform.offset
         let rkTransform = MaterialParameterTypes.TextureCoordinateTransform(
-            offset: transform.offset,
-            scale: transform.scale
+            offset: composedOffset,
+            scale: composedScale
         )
         #if !os(visionOS) && canImport(Metal)
         if var custom = material as? CustomMaterial {
