@@ -153,6 +153,21 @@ public extension Entity {
             headDescendantNodes = []
         }
 
+        // Filter rendered nodes to the active glTF scene when scenes are declared
+        let activeSceneNodes: Set<Int>? = {
+            guard !document.gltf.scenes.isEmpty else { return nil }
+            let sceneIdx = min(max(document.gltf.scene ?? 0, 0), document.gltf.scenes.count - 1)
+            var visited = Set<Int>()
+            var stack = document.gltf.scenes[sceneIdx].nodes
+            while let curr = stack.popLast() {
+                guard curr >= 0, curr < document.gltf.nodes.count, visited.insert(curr).inserted else { continue }
+                for child in document.gltf.nodes[curr].children {
+                    stack.append(child)
+                }
+            }
+            return visited.isEmpty ? nil : visited
+        }()
+
         var nodeEntities: [Int: Entity] = [:]
         var skinnedBindings: [VRMSkinnedMeshBinding] = []
         var morphBindings: [VRMMorphMeshBinding] = []
@@ -173,6 +188,9 @@ public extension Entity {
             )
             nodeEntities[nodeIdx] = nodeEntity
 
+            if let activeSceneNodes, !activeSceneNodes.contains(nodeIdx) {
+                continue
+            }
             guard let meshIdx = gltfNode.mesh, meshIdx >= 0, meshIdx < document.gltf.meshes.count else {
                 continue
             }
@@ -189,16 +207,14 @@ public extension Entity {
                 meshIndex: meshIdx,
                 skinIndex: gltfNode.skin,
                 document: document,
+                nodeGraph: pipeline.nodeGraph,
                 builtMaterials: builtMaterials,
                 textures: textureCache,
                 firstPersonHeadNodes: splitHeadNodes,
                 invertWinding: invertWinding
             )
 
-            let jointNames: [String] = built.jointNodeIndices.enumerated().map { jIdx, nIdx in
-                let base = document.gltf.nodes[nIdx].name ?? "joint_\(jIdx)"
-                return "\(base)_\(nIdx)"
-            }
+            let jointNames = built.jointNames
             let isSkinned = built.skeletonID != nil
 
             func attachRenderBucket(
@@ -254,15 +270,33 @@ public extension Entity {
 
                 if !built.morphTargetNames.isEmpty {
                     let mapping = BlendShapeWeightsMapping(meshResource: bucket.meshResource)
-                    modelEntity.components.set(BlendShapeWeightsComponent(weightsMapping: mapping))
-                    morphBindings.append(VRMMorphMeshBinding(
-                        nodeIndex: nodeIdx,
-                        role: role,
-                        bucketIndex: bucketIndex,
-                        entity: modelEntity,
-                        morphTargetNames: built.morphTargetNames,
-                        defaultWeights: initialMorphWeights
-                    ))
+                    var comp = BlendShapeWeightsComponent(weightsMapping: mapping)
+                    if !comp.weightSet.isEmpty {
+                        if !initialMorphWeights.isEmpty {
+                            let nameToDefault = Dictionary(
+                                uniqueKeysWithValues: built.morphTargetNames.enumerated().map { idx, name in
+                                    (name, idx < initialMorphWeights.count ? initialMorphWeights[idx] : 0.0)
+                                }
+                            )
+                            for setIdx in comp.weightSet.indices {
+                                let wNames = comp.weightSet[setIdx].weightNames
+                                var wVals = comp.weightSet[setIdx].weights
+                                for (wIdx, wName) in wNames.enumerated() {
+                                    wVals[wIdx] = nameToDefault[wName] ?? 0.0
+                                }
+                                comp.weightSet[setIdx].weights = wVals
+                            }
+                        }
+                        modelEntity.components.set(comp)
+                        morphBindings.append(VRMMorphMeshBinding(
+                            nodeIndex: nodeIdx,
+                            role: role,
+                            bucketIndex: bucketIndex,
+                            entity: modelEntity,
+                            morphTargetNames: built.morphTargetNames,
+                            defaultWeights: initialMorphWeights
+                        ))
+                    }
                 }
 
                 if configuration.isOutlineEnabled,
@@ -294,15 +328,33 @@ public extension Entity {
                     }
                     if !built.morphTargetNames.isEmpty {
                         let mapping = BlendShapeWeightsMapping(meshResource: outlineMesh)
-                        outlineEntity.components.set(BlendShapeWeightsComponent(weightsMapping: mapping))
-                        morphBindings.append(VRMMorphMeshBinding(
-                            nodeIndex: nodeIdx,
-                            role: outlineRole,
-                            bucketIndex: bucketIndex,
-                            entity: outlineEntity,
-                            morphTargetNames: built.morphTargetNames,
-                            defaultWeights: initialMorphWeights
-                        ))
+                        var comp = BlendShapeWeightsComponent(weightsMapping: mapping)
+                        if !comp.weightSet.isEmpty {
+                            if !initialMorphWeights.isEmpty {
+                                let nameToDefault = Dictionary(
+                                    uniqueKeysWithValues: built.morphTargetNames.enumerated().map { idx, name in
+                                        (name, idx < initialMorphWeights.count ? initialMorphWeights[idx] : 0.0)
+                                    }
+                                )
+                                for setIdx in comp.weightSet.indices {
+                                    let wNames = comp.weightSet[setIdx].weightNames
+                                    var wVals = comp.weightSet[setIdx].weights
+                                    for (wIdx, wName) in wNames.enumerated() {
+                                        wVals[wIdx] = nameToDefault[wName] ?? 0.0
+                                    }
+                                    comp.weightSet[setIdx].weights = wVals
+                                }
+                            }
+                            outlineEntity.components.set(comp)
+                            morphBindings.append(VRMMorphMeshBinding(
+                                nodeIndex: nodeIdx,
+                                role: outlineRole,
+                                bucketIndex: bucketIndex,
+                                entity: outlineEntity,
+                                morphTargetNames: built.morphTargetNames,
+                                defaultWeights: initialMorphWeights
+                            ))
+                        }
                     }
                     materialBindings.append(VRMMaterialSlotBinding(
                         nodeIndex: nodeIdx,
@@ -370,6 +422,9 @@ public extension Entity {
         }
 
         for (nodeIdx, entity) in nodeEntities {
+            if let activeSceneNodes, !activeSceneNodes.contains(nodeIdx) {
+                continue
+            }
             if let parentIdx = pipeline.nodeGraph.parents[nodeIdx],
                let parentEntity = nodeEntities[parentIdx] {
                 parentEntity.addChild(entity)

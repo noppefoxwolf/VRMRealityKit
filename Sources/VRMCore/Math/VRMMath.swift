@@ -345,9 +345,12 @@ public struct VRMMatrix4x4: Sendable, Equatable {
             sx = -sx
         }
 
-        if abs(sx) > 1e-8 { col0 /= sx }
-        if abs(sy) > 1e-8 { col1 /= sy }
-        if abs(sz) > 1e-8 { col2 /= sz }
+        if abs(sx) <= 1e-8 || abs(sy) <= 1e-8 || abs(sz) <= 1e-8 {
+            return VRMTransform(translation: t, rotation: .identity, scale: SIMD3<Float>(sx, sy, sz))
+        }
+        col0 /= sx
+        col1 /= sy
+        col2 /= sz
 
         let q = quaternionFromRotationColumns(col0, col1, col2)
         return VRMTransform(translation: t, rotation: q, scale: SIMD3<Float>(sx, sy, sz))
@@ -364,7 +367,8 @@ public struct VRMMatrix4x4: Sendable, Equatable {
         let trace = m00 + m11 + m22
 
         if trace > 0 {
-            let s = sqrt(trace + 1.0) * 2.0
+            let s = sqrt(max(trace + 1.0, 0.0)) * 2.0
+            guard s > 1e-8 else { return .identity }
             return VRMQuaternion(
                 x: (m21 - m12) / s,
                 y: (m02 - m20) / s,
@@ -372,7 +376,8 @@ public struct VRMMatrix4x4: Sendable, Equatable {
                 w: 0.25 * s
             ).normalized
         } else if m00 > m11 && m00 > m22 {
-            let s = sqrt(1.0 + m00 - m11 - m22) * 2.0
+            let s = sqrt(max(1.0 + m00 - m11 - m22, 0.0)) * 2.0
+            guard s > 1e-8 else { return .identity }
             return VRMQuaternion(
                 x: 0.25 * s,
                 y: (m01 + m10) / s,
@@ -380,7 +385,8 @@ public struct VRMMatrix4x4: Sendable, Equatable {
                 w: (m21 - m12) / s
             ).normalized
         } else if m11 > m22 {
-            let s = sqrt(1.0 + m11 - m00 - m22) * 2.0
+            let s = sqrt(max(1.0 + m11 - m00 - m22, 0.0)) * 2.0
+            guard s > 1e-8 else { return .identity }
             return VRMQuaternion(
                 x: (m01 + m10) / s,
                 y: 0.25 * s,
@@ -388,7 +394,8 @@ public struct VRMMatrix4x4: Sendable, Equatable {
                 w: (m02 - m20) / s
             ).normalized
         } else {
-            let s = sqrt(1.0 + m22 - m00 - m11) * 2.0
+            let s = sqrt(max(1.0 + m22 - m00 - m11, 0.0)) * 2.0
+            guard s > 1e-8 else { return .identity }
             return VRMQuaternion(
                 x: (m02 + m20) / s,
                 y: (m12 + m21) / s,
