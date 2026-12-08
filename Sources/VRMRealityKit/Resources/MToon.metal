@@ -52,13 +52,13 @@ static inline float2 mtoonMatcapUV(float3 worldNormal, float3 viewDir) {
 
 /// Full MToon 1.0 Surface Shader for RealityKit `CustomMaterial` (`.unlit` lighting model).
 ///
-/// Texture slot bindings:
+/// Texture slot bindings (unbound slots are explicitly filled with safe 1x1 defaults by VRMDefaultMaterialProvider):
 /// - `base_color`: Lit texture (multiplied by `baseColor.tint`)
-/// - `custom`: Shade multiply texture
+/// - `custom`: Pre-tinted shade color texture (`shadeColorFactor * shadeMultiplyTexture`)
 /// - `normal`: Tangent-space normal map
-/// - `emissive_color`: Emissive texture
-/// - `specular`: MatCap texture (sphere-mapped via view-space normal)
-/// - `roughness`: Rim multiply texture
+/// - `emissive_color`: Emissive texture (multiplied by `material_constants().emissive_color()`)
+/// - `specular`: MatCap texture (or 1x1 transparent black when disabled)
+/// - `roughness`: Rim multiply / parametric rim color texture (or 1x1 black when disabled)
 /// - `ambient_occlusion`: UV animation mask texture (`B` channel) & shading shift texture (`G` channel)
 ///
 /// Scalar / vector parameter bindings:
@@ -95,14 +95,15 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
 
     // 1. Lit & Shade colors
     half4 baseSample = params.textures().base_color().sample(texSampler, uv);
-    float4 litColor = float4(baseSample);
+    float4 baseTint = float4(params.material_constants().base_color_tint());
+    float4 litColor = float4(baseSample) * baseTint;
 
     if (alphaCutoff >= 0.0f && litColor.a < alphaCutoff) {
         discard_fragment();
     }
 
     half4 shadeSample = params.textures().custom().sample(texSampler, uv);
-    float3 shadeColor = litColor.rgb * float3(shadeSample.rgb);
+    float3 shadeColor = float3(shadeSample.rgb);
 
     // 2. Normal & View vectors
     float3 N = normalize(params.geometry().normal());
@@ -122,7 +123,6 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     // 4. MatCap (View-space Sphere Mapping)
     float2 matcapCoord = mtoonMatcapUV(N, V);
     half4 matcapSample = params.textures().specular().sample(clampSampler, matcapCoord);
-    // Only add MatCap when bound (non-default white/black controlled by texture alpha/color)
     float3 matcapRGB = float3(matcapSample.rgb) * float(matcapSample.a);
 
     // 5. Parametric Fresnel Rim Lighting + Rim Multiply Texture + Lighting Mix
@@ -135,7 +135,9 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     float3 rimRGB = float3(rimTex.rgb) * rimFactor * rimLightTint;
 
     // 6. Emissive
-    float3 emissive = float3(params.textures().emissive_color().sample(texSampler, uv).rgb);
+    float3 emissiveFactor = float3(params.material_constants().emissive_color());
+    float3 emissiveTex = float3(params.textures().emissive_color().sample(texSampler, uv).rgb);
+    float3 emissive = emissiveTex * emissiveFactor;
 
     float3 finalRGB = toonRGB + matcapRGB + rimRGB + emissive;
     params.surface().set_emissive_color(half3(finalRGB));
@@ -143,7 +145,7 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
 }
 
 /// MToon 1.0 Outline Geometry Modifier: extrudes vertices outward along vertex normals
-/// with optional outlineWidthMultiplyTexture (`G` channel) and World/Screen coordinate modes.
+/// with World/Screen coordinate modes.
 /// `custom.value.x`: outlineWidthFactor
 /// `custom.value.y`: mode (`1.0` = worldCoordinates, `2.0` = screenCoordinates)
 /// `custom.value.z`: outlineLightingMixFactor
@@ -178,12 +180,14 @@ void mtoonOutlineSurfaceShader(realitykit::surface_parameters params) {
     float alphaCutoff = customVal.w;
 
     half4 baseSample = params.textures().base_color().sample(texSampler, uv);
-    if (alphaCutoff >= 0.0f && float(baseSample.a) < alphaCutoff) {
+    float4 baseTint = float4(params.material_constants().base_color_tint());
+    float4 litColor = float4(baseSample) * baseTint;
+    if (alphaCutoff >= 0.0f && litColor.a < alphaCutoff) {
         discard_fragment();
     }
 
     half4 outlineSample = params.textures().custom().sample(texSampler, uv);
-    float3 finalOutline = mix(float3(outlineSample.rgb), float3(outlineSample.rgb) * float3(baseSample.rgb), lightingMix);
+    float3 finalOutline = mix(float3(outlineSample.rgb), float3(outlineSample.rgb) * litColor.rgb, lightingMix);
     params.surface().set_emissive_color(half3(finalOutline));
-    params.surface().set_opacity(baseSample.a);
+    params.surface().set_opacity(half(litColor.a));
 }

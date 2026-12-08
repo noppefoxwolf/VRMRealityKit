@@ -81,7 +81,10 @@ enum VRMMeshBuilder {
 
             var uvs: [SIMD2<Float>]?
             if let uvAccessor = prim.attributes["TEXCOORD_0"] {
-                uvs = try reader.readVec2(accessorIndex: uvAccessor)
+                // Convert glTF top-left UV origin to RealityKit bottom-left (USD) UV origin
+                uvs = try reader.readVec2(accessorIndex: uvAccessor).map {
+                    SIMD2<Float>($0.x, 1.0 - $0.y)
+                }
             }
 
             let indices: [UInt32]
