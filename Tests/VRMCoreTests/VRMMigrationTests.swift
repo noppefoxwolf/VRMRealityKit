@@ -270,4 +270,98 @@ struct VRMMigrationTests {
             _ = try VRMLoaderCore.load(data: makeGLB(json: json))
         }
     }
+
+    @Test func migratesVRM0MaterialMainTexOrderColorsShadeFallbackAndRenderQueues() throws {
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [{ "name": "Hips" }],
+          "textures": [{ "source": 0 }],
+          "materials": [
+            { "name": "Skin" },
+            { "name": "Eyeline" },
+            { "name": "Eyelash" }
+          ],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "meta": { "title": "MatTest" },
+              "humanoid": { "humanBones": [{ "bone": "hips", "node": 0 }] },
+              "materialProperties": [
+                {
+                  "name": "Skin",
+                  "shader": "VRM/MToon",
+                  "renderQueue": -1,
+                  "floatProperties": {
+                    "_BlendMode": 0,
+                    "_CullMode": 1,
+                    "_OutlineWidthMode": 2,
+                    "_OutlineWidth": 0.4
+                  },
+                  "vectorProperties": {
+                    "_MainTex": [0.0, 0.0, 1.0, 1.0],
+                    "_Color": [1.0, 0.5, 0.0, 1.0],
+                    "_ShadeColor": [0.5, 0.5, 0.5, 1.0],
+                    "_EmissionColor": [0.2, 0.4, 0.6, 1.0]
+                  },
+                  "textureProperties": {
+                    "_MainTex": 0
+                  },
+                  "keywordMap": {},
+                  "tagMap": {}
+                },
+                {
+                  "name": "Eyeline",
+                  "shader": "VRM/MToon",
+                  "renderQueue": 3000,
+                  "floatProperties": { "_BlendMode": 2 },
+                  "vectorProperties": { "_MainTex": [0.25, 0.1, 0.5, 0.5] },
+                  "textureProperties": { "_MainTex": 0 },
+                  "keywordMap": {},
+                  "tagMap": { "RenderType": "Transparent" }
+                },
+                {
+                  "name": "Eyelash",
+                  "shader": "VRM/MToon",
+                  "renderQueue": 4500,
+                  "floatProperties": { "_BlendMode": 2 },
+                  "vectorProperties": { "_MainTex": [0.0, 0.0, 1.0, 1.0] },
+                  "textureProperties": { "_MainTex": 0 },
+                  "keywordMap": {},
+                  "tagMap": { "RenderType": "Transparent" }
+                }
+              ]
+            }
+          }
+        }
+        """
+
+        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        guard doc.materials.count == 3,
+              case .mtoon(let skin) = doc.materials[0],
+              case .mtoon(let eyeline) = doc.materials[1],
+              case .mtoon(let eyelash) = doc.materials[2]
+        else {
+            Issue.record("Expected 3 migrated MToon materials")
+            return
+        }
+
+        #expect(skin.textureScale == SIMD2<Float>(1, 1))
+        #expect(skin.textureOffset == SIMD2<Float>(0, 0))
+        #expect(skin.doubleSided == true)
+        #expect(abs(skin.outlineWidthFactor - 0.002) < 1e-5)
+        #expect(skin.renderQueueOffsetNumber == 0)
+        #expect(skin.shadeMultiplyTextureIndex == 0)
+        #expect(skin.matcapFactor == .zero)
+        #expect(abs(skin.baseColorFactor.y - VRMLoaderCore.sRGBToLinear(0.5)) < 1e-5)
+        #expect(abs(skin.shadeColorFactor.x - VRMLoaderCore.sRGBToLinear(0.5)) < 1e-5)
+        #expect(abs(skin.emissiveFactor.y - 0.4) < 1e-5)
+
+        #expect(eyeline.textureScale == SIMD2<Float>(0.5, 0.5))
+        #expect(abs(eyeline.textureOffset.x - 0.25) < 1e-5)
+        #expect(abs(eyeline.textureOffset.y - 0.4) < 1e-5)
+
+        #expect(eyeline.renderQueueOffsetNumber == -1)
+        #expect(eyelash.renderQueueOffsetNumber == 0)
+    }
 }

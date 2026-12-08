@@ -82,14 +82,15 @@ struct VRMExporterAndSpringBoneFilterTests {
         let doc0 = try VRMLoaderCore.load(data: glb0)
         #expect(doc0.requiresVRM0CoordinateConversion == true)
 
-        // Verify VRM/UnlitTransparentZWrite migrated to .unlit with transparentWithZWrite == true
-        if case .unlit(let std) = doc0.materials.first {
-            #expect(std.alphaMode == .blend)
-            #expect(std.transparentWithZWrite == true)
-            #expect(std.doubleSided == true)
-            #expect(abs(std.baseColorFactor.y - 0.5) < 1e-4)
+        // Verify VRM/UnlitTransparentZWrite migrated to .mtoon with transparentWithZWrite == true (per UniVRM)
+        if case .mtoon(let mtoon) = doc0.materials.first {
+            #expect(mtoon.alphaMode == .blend)
+            #expect(mtoon.transparentWithZWrite == true)
+            #expect(mtoon.doubleSided == true)
+            #expect(abs(mtoon.baseColorFactor.w - 0.8) < 1e-4)
+            #expect(abs(mtoon.emissiveFactor.y - VRMLoaderCore.sRGBToLinear(0.5)) < 1e-4)
         } else {
-            Issue.record("Expected .unlit material for VRM/UnlitTransparentZWrite")
+            Issue.record("Expected .mtoon material for VRM/UnlitTransparentZWrite")
         }
 
         // Export to VRM 1.0 and reload
