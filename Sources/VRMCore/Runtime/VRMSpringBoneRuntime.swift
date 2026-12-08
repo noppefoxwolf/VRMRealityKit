@@ -110,6 +110,7 @@ public struct VRMSpringBoneRuntime: Sendable {
             for state in chain.joints {
                 let nodeIdx = state.joint.node
                 guard nodeIdx >= 0, nodeIdx < graph.nodeCount else { continue }
+                let headWorld = graph.worldPosition(of: nodeIdx)
                 let parentWorldRot = graph.parentWorldRotation(of: nodeIdx)
                 let tailWorld = toWorld(state.currentTail, centerNode: chain.centerNode, graph: graph)
                 let worldRestRot = (parentWorldRot * state.initialLocalRotation).normalized
@@ -335,7 +336,6 @@ public struct VRMSpringBoneRuntime: Sendable {
                 guard nodeIdx >= 0, nodeIdx < graph.nodeCount else { continue }
 
                 let childNode: Int? = (i + 1 < count) ? spring.joints[i + 1].node : nil
-                let headWorld = graph.worldPosition(of: nodeIdx)
                 let tailWorld: SIMD3<Float>
                 let boneAxis: SIMD3<Float>
                 let localBoneLength: Float
