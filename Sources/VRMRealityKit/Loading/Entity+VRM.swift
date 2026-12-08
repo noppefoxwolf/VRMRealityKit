@@ -40,6 +40,10 @@ public struct VRMConfiguration {
     public var castsDynamicShadow: Bool
     /// Enables `GroundingShadowComponent` on opaque/cutout surface meshes (useful on visionOS and AR).
     public var castsGroundingShadow: Bool
+    /// Optional maximum pixel dimension (width or height) applied when decoding textures.
+    /// Images larger than this limit are downscaled during decode via ImageIO, reducing VRAM and load time.
+    /// `nil` disables downscaling and preserves original texture dimensions.
+    public var maxTextureSize: Int?
     public var registersSystemAutomatically: Bool
 
     public static var `default`: VRMConfiguration {
@@ -56,6 +60,7 @@ public struct VRMConfiguration {
         skinnedMeshBoundsMargin: Float = 0.5,
         castsDynamicShadow: Bool = true,
         castsGroundingShadow: Bool = true,
+        maxTextureSize: Int? = nil,
         registersSystemAutomatically: Bool = true
     ) {
         self.materialMode = materialMode
@@ -67,6 +72,7 @@ public struct VRMConfiguration {
         self.skinnedMeshBoundsMargin = skinnedMeshBoundsMargin
         self.castsDynamicShadow = castsDynamicShadow
         self.castsGroundingShadow = castsGroundingShadow
+        self.maxTextureSize = maxTextureSize
         self.registersSystemAutomatically = registersSystemAutomatically
     }
 }
@@ -130,6 +136,7 @@ public extension Entity {
         }
 
         let springBoneConfig = configuration.springBone
+        let maxTextureSize = configuration.maxTextureSize
         let (pipeline, headDescendantNodes, activeSceneNodes, predecodedTextures) = try await Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
             let pipeline = try VRMUpdatePipeline(
@@ -138,11 +145,18 @@ public extension Entity {
             )
             let headNodes = Self.computeHeadDescendantNodes(document: document, nodeGraph: pipeline.nodeGraph)
             let activeNodes = Self.computeActiveSceneNodes(document: document)
-            let predecoded = try await VRMTextureCache.predecodeAssets(for: document)
+            let predecoded = try await VRMTextureCache.predecodeAssets(
+                for: document,
+                maxTextureSize: maxTextureSize
+            )
             return (pipeline, headNodes, activeNodes, predecoded)
         }.value
 
-        let textureCache = VRMTextureCache(document: document, predecoded: predecodedTextures)
+        let textureCache = VRMTextureCache(
+            document: document,
+            maxTextureSize: maxTextureSize,
+            predecoded: predecodedTextures
+        )
         let provider: any VRMMaterialProvider = configuration.materialProvider
             ?? VRMDefaultMaterialProvider(mode: configuration.materialMode)
 
@@ -227,7 +241,10 @@ public extension Entity {
             springBoneConfiguration: configuration.springBone
         )
 
-        let textureCache = VRMTextureCache(document: document)
+        let textureCache = VRMTextureCache(
+            document: document,
+            maxTextureSize: configuration.maxTextureSize
+        )
         let provider: any VRMMaterialProvider = configuration.materialProvider
             ?? VRMDefaultMaterialProvider(mode: configuration.materialMode)
         let builtMaterials = try document.materials.map {
