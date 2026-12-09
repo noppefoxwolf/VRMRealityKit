@@ -134,7 +134,7 @@ struct GLBParserTests {
     }
 
     @Test func rejectsTruncatedBinaryChunkPayload() {
-        let valid = GLBTestBuilder.makeGLB(json: "{}", bin: Data([1, 2, 3, 4, 5, 6, 7, 8]))
+        let valid = GLBTestBuilder.makeGLB(json: "{}", binary: Data([1, 2, 3, 4, 5, 6, 7, 8]))
         // Cut off in the middle of the BIN chunk payload (keep header + JSON + BIN header + 2 bytes)
         let truncated = valid.prefix(valid.count - 6)
         do {
