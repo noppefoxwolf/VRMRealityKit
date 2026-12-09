@@ -17,6 +17,8 @@ inline float mtoonEvaluateShading(float ndotl, float shadingShift, float shading
 
 /// Evaluates MToon 1.0 UV scrolling and rotation animation around `(0.5, 0.5)`
 /// modulated by `uvAnimationMask` (`0...1`). `rotSpeed` is in radians/sec per VRMC_materials_mtoon-1.0.
+/// `uv` is in glTF top-left origin (+V downward) space, so `scrollY` and `rotSpeed` are negated
+/// to match VRMC_materials_mtoon-1.0 (+Y upward, counter-clockwise positive).
 inline float2 mtoonAnimateUV(
     float2 uv,
     float time,
@@ -27,14 +29,14 @@ inline float2 mtoonAnimateUV(
 ) {
     float t = time * mask;
     float2 centered = uv - float2(0.5f, 0.5f);
-    float angle = t * rotSpeed;
+    float angle = -t * rotSpeed;
     float c = cos(angle);
     float s = sin(angle);
     float2 rotated = float2(
         centered.x * c - centered.y * s,
         centered.x * s + centered.y * c
     ) + float2(0.5f, 0.5f);
-    return rotated + float2(scrollX * t, scrollY * t);
+    return rotated + float2(scrollX * t, -scrollY * t);
 }
 
 /// Computes MatCap view-space spherical texture coordinates for Metal's top-left texture origin.

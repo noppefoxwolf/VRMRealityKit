@@ -54,6 +54,23 @@ enum VRMMaterialHelpers {
         )
     }
 
+    static func applyEmissive(
+        factor: SIMD3<Float>,
+        strength: Float,
+        textureIndex: Int?,
+        textures: VRMTextureCache,
+        to material: inout PhysicallyBasedMaterial
+    ) {
+        guard factor.x > 0 || factor.y > 0 || factor.z > 0 else { return }
+        let emissiveColor = colorFromSIMD3(factor)
+        if let emissiveTex = textures.texture(at: textureIndex, semantic: .color) {
+            material.emissiveColor = PhysicallyBasedMaterial.EmissiveColor(color: emissiveColor, texture: .init(emissiveTex))
+        } else {
+            material.emissiveColor = PhysicallyBasedMaterial.EmissiveColor(color: emissiveColor)
+        }
+        material.emissiveIntensity = strength
+    }
+
     #if !os(visionOS) && canImport(Metal)
     static func makeMToonControlTexture(
         direction: SIMD3<Float>,
