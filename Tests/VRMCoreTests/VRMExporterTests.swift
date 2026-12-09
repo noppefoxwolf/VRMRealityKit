@@ -68,7 +68,7 @@ struct VRMExporterTests {
         #expect(reloaded.springBone.springs.count == 1)
         #expect(reloaded.springBone.springs[0].joints.map(\.node) == [2, 3])
         if case .mtoon(let mtoon) = reloaded.materials.first {
-            #expect(abs(mtoon.shadeColorFactor.x - 0.7) < 1e-4)
+            #expect(abs(mtoon.shadeColorFactor.x - VRMColorSpace.sRGBToLinear(0.7)) < 1e-4)
         } else {
             Issue.record("Expected exported VRMC_materials_mtoon")
         }
@@ -172,14 +172,14 @@ struct VRMExporterTests {
         let doc1 = try VRMLoaderCore.load(data: glb1)
 
         // Base position[0] flipped once: (1, 2, 3) -> (-1, 2, -3);
-        // Base position[1] (4, 5, 6) + sparse delta (0.5, 1.0, -2.5) each flipped once -> (-4.5, 6.0, -3.5)
+        // glTF 2.0 sparse accessor replaces index 1 with sparse value (0.5, 1.0, -2.5) flipped once -> (-0.5, 1.0, 2.5)
         let positions = try doc1.bufferReader.readVec3(accessorIndex: 0)
         #expect(abs(positions[0].x - (-1.0)) < 1e-4)
         #expect(abs(positions[0].y - 2.0) < 1e-4)
         #expect(abs(positions[0].z - (-3.0)) < 1e-4)
-        #expect(abs(positions[1].x - (-4.5)) < 1e-4)
-        #expect(abs(positions[1].y - 6.0) < 1e-4)
-        #expect(abs(positions[1].z - (-3.5)) < 1e-4)
+        #expect(abs(positions[1].x - (-0.5)) < 1e-4)
+        #expect(abs(positions[1].y - 1.0) < 1e-4)
+        #expect(abs(positions[1].z - 2.5) < 1e-4)
 
         // Tangent[0] flipped once: (1, 0, 2, -1) -> (-1, 0, -2, -1)
         let tangents = try doc1.bufferReader.readVec4(accessorIndex: 2)
