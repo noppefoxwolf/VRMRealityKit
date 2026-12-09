@@ -451,4 +451,64 @@ struct VRMMigrationTests {
         #expect(zwrite.alphaMode == .blend)
         #expect(zwrite.transparentWithZWrite == true)
     }
+
+    @Test func vrm0SpringBoneDeduplicatesAncestorDescendantAndOverlappingBoneGroups() throws {
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [
+            { "name": "hips", "children": [1] },
+            { "name": "spine", "children": [2, 9, 12] },
+            { "name": "head", "children": [15, 18] },
+            { "name": "leftUpperLeg", "children": [4] },
+            { "name": "leftLowerLeg", "children": [5] },
+            { "name": "leftFoot" },
+            { "name": "rightUpperLeg", "children": [7] },
+            { "name": "rightLowerLeg", "children": [8] },
+            { "name": "rightFoot" },
+            { "name": "leftUpperArm", "children": [10] },
+            { "name": "leftLowerArm", "children": [11] },
+            { "name": "leftHand" },
+            { "name": "rightUpperArm", "children": [13] },
+            { "name": "rightLowerArm", "children": [14] },
+            { "name": "rightHand" },
+            { "name": "hairRoot", "children": [16] },
+            { "name": "hairMid", "children": [17] },
+            { "name": "hairTip" },
+            { "name": "ribbonRoot" }
+          ],
+          "extensionsUsed": ["VRM"],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "meta": { "title": "SpringDedupTest" },
+              "humanoid": {
+                "humanBones": [
+                  { "bone": "hips", "node": 0 }, { "bone": "spine", "node": 1 }, { "bone": "head", "node": 2 },
+                  { "bone": "leftUpperLeg", "node": 3 }, { "bone": "leftLowerLeg", "node": 4 }, { "bone": "leftFoot", "node": 5 },
+                  { "bone": "rightUpperLeg", "node": 6 }, { "bone": "rightLowerLeg", "node": 7 }, { "bone": "rightFoot", "node": 8 },
+                  { "bone": "leftUpperArm", "node": 9 }, { "bone": "leftLowerArm", "node": 10 }, { "bone": "leftHand", "node": 11 },
+                  { "bone": "rightUpperArm", "node": 12 }, { "bone": "rightLowerArm", "node": 13 }, { "bone": "rightHand", "node": 14 }
+                ]
+              },
+              "secondaryAnimation": {
+                "boneGroups": [
+                  { "comment": "Hair", "bones": [15, 16] },
+                  { "comment": "OverlapAndRibbon", "bones": [16, 18] }
+                ]
+              }
+            }
+          }
+        }
+        """
+
+        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        #expect(doc.springBone.springs.count == 2)
+        #expect(doc.springBone.springs[0].joints.map(\.node) == [15, 16, 17])
+        #expect(doc.springBone.springs[1].joints.map(\.node) == [18])
+
+        let report = VRMValidator.validate(doc)
+        let codes = Set(report.issues.map(\.code))
+        #expect(!codes.contains("SPRINGBONE_DUPLICATE_JOINT"))
+    }
 }

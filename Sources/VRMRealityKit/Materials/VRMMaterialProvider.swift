@@ -219,6 +219,13 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
         if let normalTex = textures.texture(at: mtoon.normalTextureIndex, semantic: .normal) {
             fallback.normal = PhysicallyBasedMaterial.Normal(texture: .init(normalTex))
         }
+        VRMMaterialHelpers.applyEmissive(
+            factor: mtoon.emissiveFactor,
+            strength: mtoon.emissiveStrength,
+            textureIndex: mtoon.emissiveTextureIndex,
+            textures: textures,
+            to: &fallback
+        )
         fallback.roughness = .init(floatLiteral: 0.9)
         fallback.metallic = .init(floatLiteral: 0.0)
         fallback.faceCulling = mtoon.doubleSided ? .none : .back
@@ -288,15 +295,13 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                 rotation: std.textureRotation
             )
         }
-        if std.emissiveFactor.x > 0 || std.emissiveFactor.y > 0 || std.emissiveFactor.z > 0 {
-            let emissiveColor = VRMMaterialHelpers.colorFromSIMD3(std.emissiveFactor)
-            if let emissiveTex = textures.texture(at: std.emissiveTextureIndex, semantic: .color) {
-                mat.emissiveColor = PhysicallyBasedMaterial.EmissiveColor(color: emissiveColor, texture: .init(emissiveTex))
-            } else {
-                mat.emissiveColor = PhysicallyBasedMaterial.EmissiveColor(color: emissiveColor)
-            }
-            mat.emissiveIntensity = std.emissiveStrength
-        }
+        VRMMaterialHelpers.applyEmissive(
+            factor: std.emissiveFactor,
+            strength: std.emissiveStrength,
+            textureIndex: std.emissiveTextureIndex,
+            textures: textures,
+            to: &mat
+        )
         mat.faceCulling = std.doubleSided ? .none : .back
         if std.alphaMode == .blend {
             mat.blending = .transparent(opacity: .init(floatLiteral: std.baseColorFactor.w))

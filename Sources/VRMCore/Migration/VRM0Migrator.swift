@@ -240,6 +240,7 @@ enum VRM0Migrator {
             colliderGroups.append(VRMSpringBoneColliderGroup(colliders: indices))
         }
 
+        var assignedJointNodes = Set<Int>()
         var springs: [VRMSpringBoneSpring] = []
         for bg in sec.boneGroups {
             let gravityDir1 = VRMCoordinateConverter.convertVRM0JSONVector3ToVRM1(
@@ -247,7 +248,11 @@ enum VRM0Migrator {
             )
             let centerNode: Int? = (bg.center ?? -1) >= 0 ? bg.center : nil
             for rootBone in bg.bones {
-                let branches = expandBoneBranches(rootNode: rootBone, nodes: gltf.nodes)
+                let branches = expandBoneBranches(
+                    rootNode: rootBone,
+                    nodes: gltf.nodes,
+                    visited: &assignedJointNodes
+                )
                 for chainNodes in branches {
                     let joints = chainNodes.map { nodeIdx in
                         VRMSpringBoneJoint(
@@ -277,10 +282,13 @@ enum VRM0Migrator {
 
     /// VRM 0.x specifies only root bones; expands every root-to-leaf branch into non-overlapping chains
     /// so shared ancestor bones are owned by a single spring and never clobbered by sibling branches.
-    private static func expandBoneBranches(rootNode: Int, nodes: [GLTFNode]) -> [[Int]] {
+    private static func expandBoneBranches(
+        rootNode: Int,
+        nodes: [GLTFNode],
+        visited: inout Set<Int>
+    ) -> [[Int]] {
         guard rootNode >= 0, rootNode < nodes.count else { return [] }
         var branches: [[Int]] = []
-        var visited = Set<Int>()
         func walk(_ node: Int, currentChain: [Int]) {
             guard node >= 0, node < nodes.count, visited.insert(node).inserted else { return }
             let nextChain = currentChain + [node]
