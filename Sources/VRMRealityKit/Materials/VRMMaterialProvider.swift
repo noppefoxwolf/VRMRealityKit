@@ -308,23 +308,14 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
         return mat
     }
 
-    /// Exact IEC 61966-2-1 Linear RGB -> sRGB transfer function.
-    static func linearToSRGB(_ linear: Float) -> Float {
-        let c = max(linear, 0.0)
-        if c <= 0.0031308 {
-            return c * 12.92
-        }
-        return 1.055 * pow(c, 1.0 / 2.4) - 0.055
-    }
-
     static func colorFromSIMD3(_ v: SIMD3<Float>, alpha: Float = 1.0) -> PhysicallyBasedMaterial.Color {
         colorFromSIMD4(SIMD4<Float>(v.x, v.y, v.z, alpha))
     }
 
     static func colorFromSIMD4(_ v: SIMD4<Float>) -> PhysicallyBasedMaterial.Color {
-        let r = CGFloat(linearToSRGB(v.x))
-        let g = CGFloat(linearToSRGB(v.y))
-        let b = CGFloat(linearToSRGB(v.z))
+        let r = CGFloat(VRMColorSpace.linearToSRGB(v.x))
+        let g = CGFloat(VRMColorSpace.linearToSRGB(v.y))
+        let b = CGFloat(VRMColorSpace.linearToSRGB(v.z))
         let a = CGFloat(min(max(v.w, 0.0), 1.0))
         #if canImport(UIKit)
         return .init(red: r, green: g, blue: b, alpha: a)

@@ -72,4 +72,27 @@ struct VRMMathTests {
         let convertedThenTransformed1 = m1.transformPoint(VRMCoordinateConverter.convertVRM0PositionToVRM1(p0))
         #expect(approxEqual(transformed0ThenConverted, convertedThenTransformed1))
     }
+
+    @Test func colorSpaceConversionsRoundTripAndClampNegatives() {
+        #expect(VRMColorSpace.sRGBToLinear(-0.2) == 0.0)
+        #expect(VRMColorSpace.linearToSRGB(-0.2) == 0.0)
+        #expect(abs(VRMColorSpace.sRGBToLinear(0.04045) - (0.04045 / 12.92)) < 1e-6)
+        #expect(abs(VRMColorSpace.linearToSRGB(0.0031308) - (0.0031308 * 12.92)) < 1e-6)
+
+        for sample: Float in [0.0, 0.02, 0.25, 0.5, 0.8, 1.0] {
+            let linear = VRMColorSpace.sRGBToLinear(sample)
+            let roundTrip = VRMColorSpace.linearToSRGB(linear)
+            #expect(abs(roundTrip - sample) < 1e-5)
+            #expect(abs(VRMLoaderCore.sRGBToLinear(sample) - linear) < 1e-6)
+        }
+
+        let srgb4 = SIMD4<Float>(0.5, 0.25, 0.75, 0.42)
+        let lin4 = VRMColorSpace.sRGBToLinear(srgb4)
+        #expect(abs(lin4.w - 0.42) < 1e-6)
+        let back4 = VRMColorSpace.linearToSRGB(lin4)
+        #expect(abs(back4.x - srgb4.x) < 1e-5)
+        #expect(abs(back4.y - srgb4.y) < 1e-5)
+        #expect(abs(back4.z - srgb4.z) < 1e-5)
+        #expect(abs(back4.w - 0.42) < 1e-6)
+    }
 }

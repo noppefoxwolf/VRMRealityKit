@@ -356,9 +356,9 @@ public final class VRMTextureCache {
 
     /// Returns a 1x1 solid color `TextureResource` (used for safe MToon defaults and color factors).
     func solidColorTexture(rgba: SIMD4<Float>, semantic: TextureResource.Semantic = .color) -> TextureResource? {
-        let encR = (semantic == .color) ? VRMDefaultMaterialProvider.linearToSRGB(rgba.x) : rgba.x
-        let encG = (semantic == .color) ? VRMDefaultMaterialProvider.linearToSRGB(rgba.y) : rgba.y
-        let encB = (semantic == .color) ? VRMDefaultMaterialProvider.linearToSRGB(rgba.z) : rgba.z
+        let encR = (semantic == .color) ? VRMColorSpace.linearToSRGB(rgba.x) : rgba.x
+        let encG = (semantic == .color) ? VRMColorSpace.linearToSRGB(rgba.y) : rgba.y
+        let encB = (semantic == .color) ? VRMColorSpace.linearToSRGB(rgba.z) : rgba.z
         let r = UInt8(clamping: Int((min(max(encR, 0), 1) * 255.0).rounded()))
         let g = UInt8(clamping: Int((min(max(encG, 0), 1) * 255.0).rounded()))
         let b = UInt8(clamping: Int((min(max(encB, 0), 1) * 255.0).rounded()))
@@ -449,12 +449,12 @@ public final class VRMTextureCache {
             let sr = min(Float(rgba[p]) / 255.0 * invA, 1.0)
             let sg = min(Float(rgba[p + 1]) / 255.0 * invA, 1.0)
             let sb = min(Float(rgba[p + 2]) / 255.0 * invA, 1.0)
-            let lr = VRMLoaderCore.sRGBToLinear(sr) * factor.x
-            let lg = VRMLoaderCore.sRGBToLinear(sg) * factor.y
-            let lb = VRMLoaderCore.sRGBToLinear(sb) * factor.z
-            let or = VRMDefaultMaterialProvider.linearToSRGB(min(max(lr, 0.0), 1.0)) * a
-            let og = VRMDefaultMaterialProvider.linearToSRGB(min(max(lg, 0.0), 1.0)) * a
-            let ob = VRMDefaultMaterialProvider.linearToSRGB(min(max(lb, 0.0), 1.0)) * a
+            let lr = VRMColorSpace.sRGBToLinear(sr) * factor.x
+            let lg = VRMColorSpace.sRGBToLinear(sg) * factor.y
+            let lb = VRMColorSpace.sRGBToLinear(sb) * factor.z
+            let or = VRMColorSpace.linearToSRGB(min(max(lr, 0.0), 1.0)) * a
+            let og = VRMColorSpace.linearToSRGB(min(max(lg, 0.0), 1.0)) * a
+            let ob = VRMColorSpace.linearToSRGB(min(max(lb, 0.0), 1.0)) * a
             rgba[p] = UInt8(clamping: Int((or * 255.0).rounded()))
             rgba[p + 1] = UInt8(clamping: Int((og * 255.0).rounded()))
             rgba[p + 2] = UInt8(clamping: Int((ob * 255.0).rounded()))

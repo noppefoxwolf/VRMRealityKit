@@ -258,4 +258,45 @@ struct VRMMetadataAndValidatorTests {
         #expect(codes.contains("EXPRESSION_MORPH_NODE_OUT_OF_BOUNDS"))
         #expect(codes.contains("EXPRESSION_MATERIAL_OUT_OF_BOUNDS"))
     }
+
+    @Test("loadMetadata(contentsOf:) aligns error handling with load(contentsOf:) and loadMetadata(data:)")
+    func testLoadMetadataContentsOfErrorHandling() throws {
+        let missingURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("non_existent_vrm_\(UUID().uuidString).vrm")
+        #expect(throws: (any Error).self) {
+            _ = try VRMLoaderCore.loadMetadata(contentsOf: missingURL)
+        }
+
+        let invalidGLBURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("invalid_glb_\(UUID().uuidString).vrm")
+        try Data([0x00, 0x01, 0x02, 0x03]).write(to: invalidGLBURL)
+        defer { try? FileManager.default.removeItem(at: invalidGLBURL) }
+        #expect(throws: VRMError.invalidGLB(.truncatedHeader)) {
+            _ = try VRMLoaderCore.loadMetadata(contentsOf: invalidGLBURL)
+        }
+
+        let invalidJSONGLB = GLBWriter.write(json: Data("{bad json".utf8), binary: nil)
+        let invalidJSONURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("invalid_json_\(UUID().uuidString).vrm")
+        try invalidJSONGLB.write(to: invalidJSONURL)
+        defer { try? FileManager.default.removeItem(at: invalidJSONURL) }
+        do {
+            _ = try VRMLoaderCore.loadMetadata(contentsOf: invalidJSONURL)
+            Issue.record("Expected VRMError.invalidJSON")
+        } catch let error as VRMError {
+            guard case .invalidJSON = error else {
+                Issue.record("Expected .invalidJSON, got \(error)")
+                return
+            }
+        }
+
+        let noVRMGLB = GLBWriter.write(json: Data(#"{"asset":{"version":"2.0"}}"#.utf8), binary: nil)
+        let noVRMURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("no_vrm_ext_\(UUID().uuidString).vrm")
+        try noVRMGLB.write(to: noVRMURL)
+        defer { try? FileManager.default.removeItem(at: noVRMURL) }
+        #expect(throws: VRMError.missingVRMExtension) {
+            _ = try VRMLoaderCore.loadMetadata(contentsOf: noVRMURL)
+        }
+    }
 }
