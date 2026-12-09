@@ -1,0 +1,180 @@
+#if canImport(RealityKit)
+import Foundation
+import RealityKit
+import simd
+import VRMCore
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+
+/// Shared RealityKit material construction and MToon control-texture helpers used by
+/// `VRMDefaultMaterialProvider` and `VRMMaterialRuntimeUpdater`.
+@MainActor
+enum VRMMaterialHelpers {
+    static func colorFromSIMD3(_ v: SIMD3<Float>, alpha: Float = 1.0) -> PhysicallyBasedMaterial.Color {
+        colorFromSIMD4(SIMD4<Float>(v.x, v.y, v.z, alpha))
+    }
+
+    static func colorFromSIMD4(_ v: SIMD4<Float>) -> PhysicallyBasedMaterial.Color {
+        let r = CGFloat(VRMColorSpace.linearToSRGB(v.x))
+        let g = CGFloat(VRMColorSpace.linearToSRGB(v.y))
+        let b = CGFloat(VRMColorSpace.linearToSRGB(v.z))
+        let a = CGFloat(min(max(v.w, 0.0), 1.0))
+        #if canImport(UIKit)
+        return .init(red: r, green: g, blue: b, alpha: a)
+        #elseif canImport(AppKit)
+        return .init(srgbRed: r, green: g, blue: b, alpha: a)
+        #endif
+    }
+
+    static func resolveTintedOrSolidTexture(
+        at textureIndex: Int?,
+        factor: SIMD3<Float>,
+        textures: VRMTextureCache,
+        cacheResult: Bool
+    ) -> TextureResource? {
+        if let textureIndex {
+            return textures.tintedTexture(at: textureIndex, factor: factor, cacheResult: cacheResult)
+        }
+        return textures.solidColorTexture(rgba: SIMD4<Float>(factor.x, factor.y, factor.z, 1.0))
+    }
+
+    /// Converts glTF top-left `KHR_texture_transform` (`offset`, `scale`, `rotation`)
+    /// into RealityKit bottom-left (USD) `TextureCoordinateTransform`.
+    static func makeTextureCoordinateTransform(
+        offset: SIMD2<Float>,
+        scale: SIMD2<Float>,
+        rotation: Float
+    ) -> MaterialParameterTypes.TextureCoordinateTransform {
+        let rkOffset = SIMD2<Float>(offset.x, 1.0 - offset.y - scale.y)
+        return MaterialParameterTypes.TextureCoordinateTransform(
+            offset: rkOffset,
+            scale: scale,
+            rotation: -rotation
+        )
+    }
+
+    #if !os(visionOS) && canImport(Metal)
+    static func makeMToonControlTexture(
+        direction: SIMD3<Float>,
+        color: SIMD3<Float>,
+        uvScale: SIMD2<Float>,
+        uvOffset: SIMD2<Float>,
+        baseAlpha: Float,
+        isOpaque: Bool,
+        normalScale: Float = 1.0,
+        emissiveStrength: Float = 1.0,
+        rimLightingMix: Float = 1.0
+    ) -> TextureResource? {
+        let len = simd_length(direction)
+        let dir = len > 1e-5 ? (direction / len) : VRMLightingComponent.defaultLightDirection
+        func toByte(_ v: Float) -> UInt8 {
+            UInt8((min(max(v, 0.0), 1.0) * 255.0).rounded())
+        }
+        func toU16(_ normalized: Float) -> (UInt8, UInt8) {
+            let q = Int((min(max(normalized, 0.0), 1.0) * 65536.0).rounded())
+            let clamped = min(max(q, 0), 65535)
+            return (UInt8(clamped >> 8), UInt8(clamped & 0xFF))
+        }
+        let (sxHi, sxLo) = toU16(uvScale.x * 0.25)
+        let (syHi, syLo) = toU16(uvScale.y * 0.25)
+        let (oxHi, oxLo) = toU16(uvOffset.x * 0.25 + 0.5)
+        let (oyHi, oyLo) = toU16(uvOffset.y * 0.25 + 0.5)
+        let scalars: [UInt8] = [
+            toByte(dir.x * 0.5 + 0.5),
+            toByte(dir.y * 0.5 + 0.5),
+            toByte(dir.z * 0.5 + 0.5),
+            toByte(color.x * 0.5),
+            toByte(color.y * 0.5),
+            toByte(color.z * 0.5),
+            sxHi, sxLo,
+            syHi, syLo,
+            oxHi, oxLo,
+            oyHi, oyLo,
+            toByte(baseAlpha),
+            isOpaque ? 255 : 0,
+            toByte(normalScale * 0.25),
+            toByte(emissiveStrength / 16.0),
+            toByte(rimLightingMix),
+            0,
+        ]
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(scalars.count * 4)
+        for v in scalars {
+            bytes.append(v)
+            bytes.append(v)
+            bytes.append(v)
+            bytes.append(255)
+        }
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+              let cgImage = CGImage(
+                  width: scalars.count,
+                  height: 1,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: scalars.count * 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              )
+        else {
+            return nil
+        }
+        return try? TextureResource(image: cgImage, options: .init(semantic: .raw))
+    }
+
+    static func applyMToonControl(
+        for mtoon: VRMMToonMaterial,
+        baseAlpha: Float? = nil,
+        direction: SIMD3<Float> = VRMLightingComponent.defaultLightDirection,
+        color: SIMD3<Float> = SIMD3<Float>(1, 1, 1),
+        to material: inout CustomMaterial
+    ) {
+        applyMToonControl(
+            direction: direction,
+            color: color,
+            uvScale: mtoon.textureScale,
+            uvOffset: mtoon.textureOffset,
+            baseAlpha: baseAlpha ?? mtoon.baseColorFactor.w,
+            isOpaque: mtoon.alphaMode == .opaque,
+            normalScale: mtoon.normalTextureScale,
+            emissiveStrength: mtoon.emissiveStrength,
+            rimLightingMix: mtoon.rimLightingMixFactor,
+            to: &material
+        )
+    }
+
+    static func applyMToonControl(
+        direction: SIMD3<Float>,
+        color: SIMD3<Float>,
+        uvScale: SIMD2<Float>,
+        uvOffset: SIMD2<Float>,
+        baseAlpha: Float,
+        isOpaque: Bool,
+        normalScale: Float = 1.0,
+        emissiveStrength: Float = 1.0,
+        rimLightingMix: Float = 1.0,
+        to material: inout CustomMaterial
+    ) {
+        guard let tex = makeMToonControlTexture(
+            direction: direction,
+            color: color,
+            uvScale: uvScale,
+            uvOffset: uvOffset,
+            baseAlpha: baseAlpha,
+            isOpaque: isOpaque,
+            normalScale: normalScale,
+            emissiveStrength: emissiveStrength,
+            rimLightingMix: rimLightingMix
+        ) else { return }
+        material.metallic = CustomMaterial.Metallic(
+            scale: material.metallic.scale,
+            texture: CustomMaterial.Texture(tex)
+        )
+    }
+    #endif
+}
+#endif

@@ -4,8 +4,10 @@ import VRMGLTF
 /// Serializes a normalized `VRMDocument` into a spec-compliant VRM 1.0 `.vrm` (GLB 2.0) binary.
 public enum VRMExporter {
     public static func exportVRM1(document: VRMDocument) throws -> Data {
+        let encoder = JSONEncoder()
+
         // Encode existing glTF structure to mutable JSON dictionary, then inject VRM 1.0 extensions
-        let gltfData = try JSONEncoder().encode(document.gltf)
+        let gltfData = try encoder.encode(document.gltf)
         guard var rootObj = try JSONSerialization.jsonObject(with: gltfData) as? [String: Any] else {
             throw VRMError.invalidJSON("Failed to serialize glTF root object.")
         }
@@ -49,9 +51,9 @@ public enum VRMExporter {
         // Root extensions
         var rootExts = (rootObj["extensions"] as? [String: Any]) ?? [:]
         rootExts.removeValue(forKey: "VRM")
-        rootExts["VRMC_vrm"] = encodeVRMCVRM(document)
+        rootExts["VRMC_vrm"] = try encodeToDictionary(makeVRMCVRM(document), encoder: encoder)
         if !document.springBone.springs.isEmpty || !document.springBone.colliders.isEmpty {
-            rootExts["VRMC_springBone"] = encodeSpringBone(document.springBone)
+            rootExts["VRMC_springBone"] = try encodeToDictionary(makeSpringBone(document.springBone, encoder: encoder), encoder: encoder)
         }
         rootObj["extensions"] = rootExts
 
@@ -79,7 +81,7 @@ public enum VRMExporter {
                     }
                     mats[idx]["pbrMetallicRoughness"] = pbr
                     var matExts = (mats[idx]["extensions"] as? [String: Any]) ?? [:]
-                    matExts["VRMC_materials_mtoon"] = encodeMToon(mtoon)
+                    matExts["VRMC_materials_mtoon"] = try encodeToDictionary(makeMToon(mtoon), encoder: encoder)
                     mats[idx]["extensions"] = matExts
                 case .unlit(let std):
                     mats[idx]["alphaMode"] = std.alphaMode.rawValue
@@ -111,7 +113,7 @@ public enum VRMExporter {
                 let dst = constraint.destinationNode
                 guard dst >= 0, dst < nodes.count else { continue }
                 var nodeExts = (nodes[dst]["extensions"] as? [String: Any]) ?? [:]
-                nodeExts["VRMC_node_constraint"] = encodeNodeConstraint(constraint.kind)
+                nodeExts["VRMC_node_constraint"] = try encodeToDictionary(makeNodeConstraint(constraint.kind), encoder: encoder)
                 nodes[dst]["extensions"] = nodeExts
             }
             rootObj["nodes"] = nodes
@@ -247,6 +249,7 @@ public enum VRMExporter {
                 for i in 0..<sparse.count {
                     let off = base + i * 12
                     guard off >= 0, off + 12 <= bin.count else { continue }
+                    guard flippedByteOffsets.insert(off).inserted else { continue }
                     let x = -readFloatLE(bin, at: off)
                     let z = -readFloatLE(bin, at: off + 8)
                     writeFloatLE(x, to: &bin, at: off)
@@ -273,6 +276,7 @@ public enum VRMExporter {
             for i in 0..<acc.count {
                 let off = base + i * stride
                 guard off >= 0, off + 16 <= bin.count else { continue }
+                guard flippedByteOffsets.insert(off).inserted else { continue }
                 writeFloatLE(-readFloatLE(bin, at: off), to: &bin, at: off)
                 writeFloatLE(-readFloatLE(bin, at: off + 8), to: &bin, at: off + 8)
             }
@@ -291,6 +295,7 @@ public enum VRMExporter {
             for i in 0..<acc.count {
                 let off = base + i * stride
                 guard off >= 0, off + 64 <= bin.count else { continue }
+                guard flippedByteOffsets.insert(off).inserted else { continue }
                 var elems = [Float](repeating: 0, count: 16)
                 for k in 0..<16 {
                     elems[k] = readFloatLE(bin, at: off + k * 4)
@@ -308,201 +313,269 @@ public enum VRMExporter {
         binaryChunk = bin
     }
 
-    private static func encodeVRMCVRM(_ doc: VRMDocument) -> [String: Any] {
-        var meta: [String: Any] = [
-            "name": doc.meta.name,
-            "authors": doc.meta.authors.isEmpty ? ["Unknown"] : doc.meta.authors,
-            "licenseUrl": doc.meta.licenseURL ?? "https://vrm.dev/licenses/1.0/",
-            "allowExcessivelyViolentUsage": doc.meta.allowExcessivelyViolentUsage,
-            "allowExcessivelySexualUsage": doc.meta.allowExcessivelySexualUsage,
-            "allowPoliticalOrReligiousUsage": doc.meta.allowPoliticalOrReligiousUsage,
-            "allowAntisocialOrHateUsage": doc.meta.allowAntisocialOrHateUsage,
-            "allowRedistribution": doc.meta.allowRedistribution,
-        ]
-        if let v = doc.meta.version { meta["version"] = v }
-        if let c = doc.meta.copyrightInformation { meta["copyrightInformation"] = c }
-        if let ci = doc.meta.contactInformation { meta["contactInformation"] = ci }
-        if !doc.meta.references.isEmpty { meta["references"] = doc.meta.references }
-        if let tpl = doc.meta.thirdPartyLicenses { meta["thirdPartyLicenses"] = tpl }
-        if let thumb = doc.meta.thumbnailImageIndex { meta["thumbnailImage"] = thumb }
-        if let ap = doc.meta.avatarPermission { meta["avatarPermission"] = ap }
-        if let cu = doc.meta.commercialUsage { meta["commercialUsage"] = cu }
-        if let cn = doc.meta.creditNotation { meta["creditNotation"] = cn }
-        if let mod = doc.meta.modification { meta["modification"] = mod }
-        if let olu = doc.meta.otherLicenseUrl { meta["otherLicenseUrl"] = olu }
+    private static func encodeToDictionary<T: Encodable>(_ value: T, encoder: JSONEncoder) throws -> [String: Any] {
+        let data = try encoder.encode(value)
+        guard let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw VRMError.invalidJSON("Failed to serialize \(T.self) to JSON object.")
+        }
+        return dict
+    }
 
-        var humanBones: [String: Any] = [:]
+    private static func encodeToJSONValue<T: Encodable>(_ value: T, encoder: JSONEncoder) throws -> GLTFJSONValue {
+        let data = try encoder.encode(value)
+        return try JSONDecoder().decode(GLTFJSONValue.self, from: data)
+    }
+
+    private static func makeVRMCVRM(_ doc: VRMDocument) -> VRM1Extension {
+        let meta = VRM1Meta(
+            name: doc.meta.name,
+            version: doc.meta.version,
+            authors: doc.meta.authors.isEmpty ? ["Unknown"] : doc.meta.authors,
+            copyrightInformation: doc.meta.copyrightInformation,
+            contactInformation: doc.meta.contactInformation,
+            references: doc.meta.references.isEmpty ? nil : doc.meta.references,
+            thirdPartyLicenses: doc.meta.thirdPartyLicenses,
+            thumbnailImage: doc.meta.thumbnailImageIndex,
+            licenseUrl: doc.meta.licenseURL ?? "https://vrm.dev/licenses/1.0/",
+            avatarPermission: doc.meta.avatarPermission,
+            allowExcessivelyViolentUsage: doc.meta.allowExcessivelyViolentUsage,
+            allowExcessivelySexualUsage: doc.meta.allowExcessivelySexualUsage,
+            commercialUsage: doc.meta.commercialUsage,
+            allowPoliticalOrReligiousUsage: doc.meta.allowPoliticalOrReligiousUsage,
+            allowAntisocialOrHateUsage: doc.meta.allowAntisocialOrHateUsage,
+            creditNotation: doc.meta.creditNotation,
+            allowRedistribution: doc.meta.allowRedistribution,
+            modification: doc.meta.modification,
+            otherLicenseUrl: doc.meta.otherLicenseUrl
+        )
+
+        var humanBones: [String: VRM1HumanBone] = [:]
         for (bone, nodeIdx) in doc.humanoid.humanBones {
-            humanBones[bone.rawValue] = ["node": nodeIdx]
+            humanBones[bone.rawValue] = VRM1HumanBone(node: nodeIdx)
         }
 
-        var presetExprs: [String: Any] = [:]
-        var customExprs: [String: Any] = [:]
+        var presetExprs: [String: VRM1Expression] = [:]
+        var customExprs: [String: VRM1Expression] = [:]
         for (key, expr) in doc.expressions {
-            let encoded = encodeExpression(expr)
+            let encoded = makeExpression(expr)
             switch key {
             case .preset(let p): presetExprs[p.rawValue] = encoded
             case .custom(let name): customExprs[name] = encoded
             }
         }
 
-        let lookAt: [String: Any] = [
-            "offsetFromHeadBone": [doc.lookAt.offsetFromHeadBone.x, doc.lookAt.offsetFromHeadBone.y, doc.lookAt.offsetFromHeadBone.z],
-            "type": doc.lookAt.type.rawValue,
-            "rangeMapHorizontalInner": ["inputMaxValue": doc.lookAt.rangeMapHorizontalInner.inputMaxValue, "outputScale": doc.lookAt.rangeMapHorizontalInner.outputScale],
-            "rangeMapHorizontalOuter": ["inputMaxValue": doc.lookAt.rangeMapHorizontalOuter.inputMaxValue, "outputScale": doc.lookAt.rangeMapHorizontalOuter.outputScale],
-            "rangeMapVerticalDown": ["inputMaxValue": doc.lookAt.rangeMapVerticalDown.inputMaxValue, "outputScale": doc.lookAt.rangeMapVerticalDown.outputScale],
-            "rangeMapVerticalUp": ["inputMaxValue": doc.lookAt.rangeMapVerticalUp.inputMaxValue, "outputScale": doc.lookAt.rangeMapVerticalUp.outputScale],
-        ]
+        let lookAt = VRM1LookAt(
+            offsetFromHeadBone: [doc.lookAt.offsetFromHeadBone.x, doc.lookAt.offsetFromHeadBone.y, doc.lookAt.offsetFromHeadBone.z],
+            type: doc.lookAt.type.rawValue,
+            rangeMapHorizontalInner: VRM1LookAtRangeMap(
+                inputMaxValue: doc.lookAt.rangeMapHorizontalInner.inputMaxValue,
+                outputScale: doc.lookAt.rangeMapHorizontalInner.outputScale
+            ),
+            rangeMapHorizontalOuter: VRM1LookAtRangeMap(
+                inputMaxValue: doc.lookAt.rangeMapHorizontalOuter.inputMaxValue,
+                outputScale: doc.lookAt.rangeMapHorizontalOuter.outputScale
+            ),
+            rangeMapVerticalDown: VRM1LookAtRangeMap(
+                inputMaxValue: doc.lookAt.rangeMapVerticalDown.inputMaxValue,
+                outputScale: doc.lookAt.rangeMapVerticalDown.outputScale
+            ),
+            rangeMapVerticalUp: VRM1LookAtRangeMap(
+                inputMaxValue: doc.lookAt.rangeMapVerticalUp.inputMaxValue,
+                outputScale: doc.lookAt.rangeMapVerticalUp.outputScale
+            )
+        )
 
-        let firstPerson: [String: Any] = [
-            "meshAnnotations": doc.firstPerson.meshAnnotations.map { ["node": $0.node, "type": $0.type.rawValue] }
-        ]
+        let firstPerson = VRM1FirstPerson(
+            meshAnnotations: doc.firstPerson.meshAnnotations.map {
+                VRM1MeshAnnotation(node: $0.node, type: $0.type.rawValue)
+            }
+        )
 
-        return [
-            "specVersion": "1.0",
-            "meta": meta,
-            "humanoid": ["humanBones": humanBones],
-            "firstPerson": firstPerson,
-            "lookAt": lookAt,
-            "expressions": [
-                "preset": presetExprs,
-                "custom": customExprs,
-            ],
-        ]
+        return VRM1Extension(
+            specVersion: "1.0",
+            meta: meta,
+            humanoid: VRM1Humanoid(humanBones: humanBones),
+            firstPerson: firstPerson,
+            lookAt: lookAt,
+            expressions: VRM1Expressions(preset: presetExprs, custom: customExprs)
+        )
     }
 
-    private static func encodeExpression(_ expr: VRMExpression) -> [String: Any] {
-        [
-            "morphTargetBinds": expr.morphTargetBinds.map {
-                ["node": $0.node, "index": $0.index, "weight": $0.weight] as [String: Any]
+    private static func makeExpression(_ expr: VRMExpression) -> VRM1Expression {
+        VRM1Expression(
+            morphTargetBinds: expr.morphTargetBinds.map {
+                VRM1MorphTargetBind(node: $0.node, index: $0.index, weight: $0.weight)
             },
-            "materialColorBinds": expr.materialColorBinds.map {
-                ["material": $0.material, "type": $0.type.rawValue, "targetValue": [$0.targetValue.x, $0.targetValue.y, $0.targetValue.z, $0.targetValue.w]] as [String: Any]
+            materialColorBinds: expr.materialColorBinds.map {
+                VRM1MaterialColorBind(
+                    material: $0.material,
+                    type: $0.type.rawValue,
+                    targetValue: [$0.targetValue.x, $0.targetValue.y, $0.targetValue.z, $0.targetValue.w]
+                )
             },
-            "textureTransformBinds": expr.textureTransformBinds.map {
-                ["material": $0.material, "scale": [$0.scale.x, $0.scale.y], "offset": [$0.offset.x, $0.offset.y]] as [String: Any]
+            textureTransformBinds: expr.textureTransformBinds.map {
+                VRM1TextureTransformBind(
+                    material: $0.material,
+                    scale: [$0.scale.x, $0.scale.y],
+                    offset: [$0.offset.x, $0.offset.y]
+                )
             },
-            "isBinary": expr.isBinary,
-            "overrideBlink": expr.overrideBlink.rawValue,
-            "overrideLookAt": expr.overrideLookAt.rawValue,
-            "overrideMouth": expr.overrideMouth.rawValue,
-        ]
+            isBinary: expr.isBinary,
+            overrideBlink: expr.overrideBlink.rawValue,
+            overrideLookAt: expr.overrideLookAt.rawValue,
+            overrideMouth: expr.overrideMouth.rawValue
+        )
     }
 
-    private static func encodeSpringBone(_ sb: VRMSpringBone) -> [String: Any] {
-        let colliders: [[String: Any]] = sb.colliders.map { col in
-            var obj: [String: Any] = ["node": col.node]
+    private static func makeSpringBone(_ sb: VRMSpringBone, encoder: JSONEncoder) throws -> VRM1SpringBoneExtension {
+        let zeroSphere = VRM1SpringBoneColliderShape(
+            sphere: VRM1SpringBoneSphere(offset: [0, 0, 0], radius: 0, inside: nil),
+            capsule: nil
+        )
+
+        let colliders: [VRM1SpringBoneCollider] = try sb.colliders.map { col in
+            let shape: VRM1SpringBoneColliderShape
+            var extensions: [String: GLTFJSONValue]?
+
             switch col.shape {
             case .sphere(let offset, let radius):
-                obj["shape"] = ["sphere": ["offset": [offset.x, offset.y, offset.z], "radius": radius]]
+                shape = VRM1SpringBoneColliderShape(
+                    sphere: VRM1SpringBoneSphere(offset: [offset.x, offset.y, offset.z], radius: radius, inside: nil),
+                    capsule: nil
+                )
             case .capsule(let offset, let radius, let tail):
-                obj["shape"] = ["capsule": ["offset": [offset.x, offset.y, offset.z], "radius": radius, "tail": [tail.x, tail.y, tail.z]]]
+                shape = VRM1SpringBoneColliderShape(
+                    sphere: nil,
+                    capsule: VRM1SpringBoneCapsule(offset: [offset.x, offset.y, offset.z], radius: radius, tail: [tail.x, tail.y, tail.z], inside: nil)
+                )
             case .plane(let offset, let normal):
-                obj["shape"] = ["sphere": ["offset": [0, 0, 0], "radius": 0]]
-                obj["extensions"] = [
-                    "VRMC_springBone_extended_collider": [
-                        "specVersion": "1.0",
-                        "shape": ["plane": ["offset": [offset.x, offset.y, offset.z], "normal": [normal.x, normal.y, normal.z]]],
-                    ]
-                ]
+                shape = zeroSphere
+                let ext = VRM1SpringBoneExtendedColliderExtension(
+                    specVersion: "1.0",
+                    shape: VRM1SpringBoneExtendedColliderShape(
+                        sphere: nil,
+                        capsule: nil,
+                        plane: VRM1SpringBonePlane(offset: [offset.x, offset.y, offset.z], normal: [normal.x, normal.y, normal.z]),
+                        sphereInside: nil,
+                        capsuleInside: nil
+                    )
+                )
+                extensions = ["VRMC_springBone_extended_collider": try encodeToJSONValue(ext, encoder: encoder)]
             case .sphereInside(let offset, let radius):
-                obj["shape"] = ["sphere": ["offset": [0, 0, 0], "radius": 0]]
-                obj["extensions"] = [
-                    "VRMC_springBone_extended_collider": [
-                        "specVersion": "1.0",
-                        "shape": ["sphere": ["offset": [offset.x, offset.y, offset.z], "radius": radius, "inside": true]],
-                    ]
-                ]
+                shape = zeroSphere
+                let ext = VRM1SpringBoneExtendedColliderExtension(
+                    specVersion: "1.0",
+                    shape: VRM1SpringBoneExtendedColliderShape(
+                        sphere: VRM1SpringBoneSphere(offset: [offset.x, offset.y, offset.z], radius: radius, inside: true),
+                        capsule: nil,
+                        plane: nil,
+                        sphereInside: nil,
+                        capsuleInside: nil
+                    )
+                )
+                extensions = ["VRMC_springBone_extended_collider": try encodeToJSONValue(ext, encoder: encoder)]
             case .capsuleInside(let offset, let radius, let tail):
-                obj["shape"] = ["sphere": ["offset": [0, 0, 0], "radius": 0]]
-                obj["extensions"] = [
-                    "VRMC_springBone_extended_collider": [
-                        "specVersion": "1.0",
-                        "shape": ["capsule": ["offset": [offset.x, offset.y, offset.z], "radius": radius, "tail": [tail.x, tail.y, tail.z], "inside": true]],
-                    ]
-                ]
+                shape = zeroSphere
+                let ext = VRM1SpringBoneExtendedColliderExtension(
+                    specVersion: "1.0",
+                    shape: VRM1SpringBoneExtendedColliderShape(
+                        sphere: nil,
+                        capsule: VRM1SpringBoneCapsule(offset: [offset.x, offset.y, offset.z], radius: radius, tail: [tail.x, tail.y, tail.z], inside: true),
+                        plane: nil,
+                        sphereInside: nil,
+                        capsuleInside: nil
+                    )
+                )
+                extensions = ["VRMC_springBone_extended_collider": try encodeToJSONValue(ext, encoder: encoder)]
             }
-            return obj
+
+            return VRM1SpringBoneCollider(node: col.node, shape: shape, extensions: extensions)
         }
 
-        let groups: [[String: Any]] = sb.colliderGroups.map { g in
-            var obj: [String: Any] = ["colliders": g.colliders]
-            if let name = g.name { obj["name"] = name }
-            return obj
+        let groups = sb.colliderGroups.map { g in
+            VRM1SpringBoneColliderGroup(name: g.name, colliders: g.colliders)
         }
 
-        let springs: [[String: Any]] = sb.springs.map { s in
-            var obj: [String: Any] = [
-                "joints": s.joints.map { j -> [String: Any] in
-                    [
-                        "node": j.node,
-                        "hitRadius": j.hitRadius,
-                        "stiffness": j.stiffness,
-                        "gravityPower": j.gravityPower,
-                        "gravityDir": [j.gravityDir.x, j.gravityDir.y, j.gravityDir.z],
-                        "dragForce": j.dragForce,
-                    ]
+        let springs = sb.springs.map { s in
+            VRM1SpringBoneSpring(
+                name: s.name,
+                joints: s.joints.map { j in
+                    VRM1SpringBoneJoint(
+                        node: j.node,
+                        hitRadius: j.hitRadius,
+                        stiffness: j.stiffness,
+                        gravityPower: j.gravityPower,
+                        gravityDir: [j.gravityDir.x, j.gravityDir.y, j.gravityDir.z],
+                        dragForce: j.dragForce
+                    )
                 },
-                "colliderGroups": s.colliderGroups,
-            ]
-            if let name = s.name { obj["name"] = name }
-            if let center = s.center { obj["center"] = center }
-            return obj
+                colliderGroups: s.colliderGroups,
+                center: s.center
+            )
         }
 
-        return [
-            "specVersion": "1.0",
-            "colliders": colliders,
-            "colliderGroups": groups,
-            "springs": springs,
-        ]
+        return VRM1SpringBoneExtension(
+            specVersion: "1.0",
+            colliders: colliders,
+            colliderGroups: groups,
+            springs: springs
+        )
     }
 
-    private static func encodeMToon(_ m: VRMMToonMaterial) -> [String: Any] {
-        var obj: [String: Any] = [
-            "specVersion": "1.0",
-            "transparentWithZWrite": m.transparentWithZWrite,
-            "renderQueueOffsetNumber": m.renderQueueOffsetNumber,
-            "shadeColorFactor": [m.shadeColorFactor.x, m.shadeColorFactor.y, m.shadeColorFactor.z],
-            "shadingShiftFactor": m.shadingShiftFactor,
-            "shadingToonyFactor": m.shadingToonyFactor,
-            "giEqualizationFactor": m.giEqualizationFactor,
-            "matcapFactor": [m.matcapFactor.x, m.matcapFactor.y, m.matcapFactor.z],
-            "parametricRimColorFactor": [m.parametricRimColorFactor.x, m.parametricRimColorFactor.y, m.parametricRimColorFactor.z],
-            "rimLightingMixFactor": m.rimLightingMixFactor,
-            "parametricRimFresnelPowerFactor": m.parametricRimFresnelPowerFactor,
-            "parametricRimLiftFactor": m.parametricRimLiftFactor,
-            "outlineWidthMode": m.outlineWidthMode.rawValue,
-            "outlineWidthFactor": m.outlineWidthFactor,
-            "outlineColorFactor": [m.outlineColorFactor.x, m.outlineColorFactor.y, m.outlineColorFactor.z],
-            "outlineLightingMixFactor": m.outlineLightingMixFactor,
-            "uvAnimationScrollXSpeedFactor": m.uvAnimationScrollXSpeedFactor,
-            "uvAnimationScrollYSpeedFactor": m.uvAnimationScrollYSpeedFactor,
-            "uvAnimationRotationSpeedFactor": m.uvAnimationRotationSpeedFactor,
-        ]
-        if let idx = m.shadeMultiplyTextureIndex { obj["shadeMultiplyTexture"] = ["index": idx] }
-        if let idx = m.shadingShiftTextureIndex { obj["shadingShiftTexture"] = ["index": idx, "scale": m.shadingShiftTextureScale] }
-        if let idx = m.matcapTextureIndex { obj["matcapTexture"] = ["index": idx] }
-        if let idx = m.rimMultiplyTextureIndex { obj["rimMultiplyTexture"] = ["index": idx] }
-        if let idx = m.outlineWidthMultiplyTextureIndex { obj["outlineWidthMultiplyTexture"] = ["index": idx] }
-        if let idx = m.uvAnimationMaskTextureIndex { obj["uvAnimationMaskTexture"] = ["index": idx] }
-        return obj
+    private static func makeMToon(_ m: VRMMToonMaterial) -> VRM1MToonExtension {
+        VRM1MToonExtension(
+            specVersion: "1.0",
+            transparentWithZWrite: m.transparentWithZWrite,
+            renderQueueOffsetNumber: m.renderQueueOffsetNumber,
+            shadeColorFactor: [m.shadeColorFactor.x, m.shadeColorFactor.y, m.shadeColorFactor.z],
+            shadeMultiplyTexture: m.shadeMultiplyTextureIndex.map { GLTFTextureInfo(index: $0) },
+            shadingShiftFactor: m.shadingShiftFactor,
+            shadingShiftTexture: m.shadingShiftTextureIndex.map {
+                VRM1MToonShadingShiftTextureInfo(index: $0, texCoord: nil, scale: m.shadingShiftTextureScale)
+            },
+            shadingToonyFactor: m.shadingToonyFactor,
+            giEqualizationFactor: m.giEqualizationFactor,
+            matcapFactor: [m.matcapFactor.x, m.matcapFactor.y, m.matcapFactor.z],
+            matcapTexture: m.matcapTextureIndex.map { GLTFTextureInfo(index: $0) },
+            parametricRimColorFactor: [m.parametricRimColorFactor.x, m.parametricRimColorFactor.y, m.parametricRimColorFactor.z],
+            rimMultiplyTexture: m.rimMultiplyTextureIndex.map { GLTFTextureInfo(index: $0) },
+            rimLightingMixFactor: m.rimLightingMixFactor,
+            parametricRimFresnelPowerFactor: m.parametricRimFresnelPowerFactor,
+            parametricRimLiftFactor: m.parametricRimLiftFactor,
+            outlineWidthMode: m.outlineWidthMode.rawValue,
+            outlineWidthFactor: m.outlineWidthFactor,
+            outlineWidthMultiplyTexture: m.outlineWidthMultiplyTextureIndex.map { GLTFTextureInfo(index: $0) },
+            outlineColorFactor: [m.outlineColorFactor.x, m.outlineColorFactor.y, m.outlineColorFactor.z],
+            outlineLightingMixFactor: m.outlineLightingMixFactor,
+            uvAnimationMaskTexture: m.uvAnimationMaskTextureIndex.map { GLTFTextureInfo(index: $0) },
+            uvAnimationScrollXSpeedFactor: m.uvAnimationScrollXSpeedFactor,
+            uvAnimationScrollYSpeedFactor: m.uvAnimationScrollYSpeedFactor,
+            uvAnimationRotationSpeedFactor: m.uvAnimationRotationSpeedFactor
+        )
     }
 
-    private static func encodeNodeConstraint(_ kind: VRMNodeConstraintKind) -> [String: Any] {
-        let constraintObj: [String: Any]
+    private static func makeNodeConstraint(_ kind: VRMNodeConstraintKind) -> VRM1NodeConstraintExtension {
+        let constraint: VRM1Constraint
         switch kind {
         case .roll(let source, let axis, let weight):
-            constraintObj = ["roll": ["source": source, "rollAxis": axis.rawValue, "weight": weight]]
+            constraint = VRM1Constraint(
+                roll: VRM1RollConstraint(source: source, rollAxis: axis.rawValue, weight: weight),
+                aim: nil,
+                rotation: nil
+            )
         case .aim(let source, let axis, let weight):
-            constraintObj = ["aim": ["source": source, "aimAxis": axis.rawValue, "weight": weight]]
+            constraint = VRM1Constraint(
+                roll: nil,
+                aim: VRM1AimConstraint(source: source, aimAxis: axis.rawValue, weight: weight),
+                rotation: nil
+            )
         case .rotation(let source, let weight):
-            constraintObj = ["rotation": ["source": source, "weight": weight]]
+            constraint = VRM1Constraint(
+                roll: nil,
+                aim: nil,
+                rotation: VRM1RotationConstraint(source: source, weight: weight)
+            )
         }
-        return [
-            "specVersion": "1.0",
-            "constraint": constraintObj,
-        ]
+        return VRM1NodeConstraintExtension(specVersion: "1.0", constraint: constraint)
     }
 }
