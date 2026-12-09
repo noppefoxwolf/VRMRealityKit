@@ -188,6 +188,15 @@ enum VRMMeshBuilder {
         )
     }
 
+    private struct BucketAccumulator {
+        var parts: [MeshResource.Part] = []
+        var materialIndices: [Int] = []
+        var vertexColorTints: [SIMD4<Float>?] = []
+        var outlineParts: [MeshResource.Part] = []
+        var outlineMaterialIndices: [Int] = []
+        var outlineVertexColorTints: [SIMD4<Float>?] = []
+    }
+
     /// Performs all CPU vertex/normal/tangent/skinning/morph/outline/skeleton preparation off `@MainActor`.
     static func prepareMesh(
         meshIndex: Int,
@@ -201,16 +210,7 @@ enum VRMMeshBuilder {
     ) throws -> VRMPreparedMesh {
         let gltfMesh = document.gltf.meshes[meshIndex]
         let reader = document.bufferReader
-        let convertVRM0 = document.requiresVRM0CoordinateConversion
 
-        struct BucketAccumulator {
-            var parts: [MeshResource.Part] = []
-            var materialIndices: [Int] = []
-            var vertexColorTints: [SIMD4<Float>?] = []
-            var outlineParts: [MeshResource.Part] = []
-            var outlineMaterialIndices: [Int] = []
-            var outlineVertexColorTints: [SIMD4<Float>?] = []
-        }
         var bodyAccum: [VRMRenderBucketKey: BucketAccumulator] = [:]
         var headAccum: [VRMRenderBucketKey: BucketAccumulator] = [:]
 
@@ -226,16 +226,16 @@ enum VRMMeshBuilder {
         if let skinIdx = skinIndex, skinIdx >= 0, skinIdx < document.gltf.skins.count {
             let skin = document.gltf.skins[skinIdx]
             if !skin.joints.isEmpty {
-            let skelID = "vrm_skeleton_\(skinIdx)"
-            let graph = nodeGraph ?? VRMNodeGraph(document: document)
-            let built = try buildSkeleton(id: skelID, skin: skin, document: document, graph: graph, reader: reader)
-            skeleton = built.skeleton
-            skeletonID = skelID
-            skinJointsForSplit = skin.joints
-            jointNodeIndices = built.sortedNodeIndices
-            jointParentIndices = built.sortedParentIndices
-            jointNames = built.jointNames
-            oldToNewJointIndex = built.oldToNewJointIndex
+                let skelID = "vrm_skeleton_\(skinIdx)"
+                let graph = nodeGraph ?? VRMNodeGraph(document: document)
+                let built = try buildSkeleton(id: skelID, skin: skin, document: document, graph: graph, reader: reader)
+                skeleton = built.skeleton
+                skeletonID = skelID
+                skinJointsForSplit = skin.joints
+                jointNodeIndices = built.sortedNodeIndices
+                jointParentIndices = built.sortedParentIndices
+                jointNames = built.jointNames
+                oldToNewJointIndex = built.oldToNewJointIndex
             }
         }
 
@@ -246,450 +246,27 @@ enum VRMMeshBuilder {
         }
 
         for (primIndex, prim) in gltfMesh.primitives.enumerated() {
-            guard prim.mode == .triangles || prim.mode == .triangleStrip || prim.mode == .triangleFan,
-                  let posAccessor = prim.attributes["POSITION"] else {
-                continue
-            }
-
-            var positions = try reader.readVec3(accessorIndex: posAccessor)
-            if convertVRM0 {
-                positions = positions.map { VRMCoordinateConverter.convertVRM0PositionToVRM1($0) }
-            }
-
-            let rawIndices: [UInt32]
-            if let idxAccessor = prim.indices {
-                rawIndices = try reader.readIndices(accessorIndex: idxAccessor)
-            } else {
-                rawIndices = (0..<UInt32(positions.count)).map { $0 }
-            }
-
-            let preInvertIndices = Self.triangulate(indices: rawIndices, mode: prim.mode)
-            guard !preInvertIndices.isEmpty else { continue }
-            var indices = preInvertIndices
-            if invertWinding {
-                for t in stride(from: 0, to: indices.count - 2, by: 3) {
-                    indices.swapAt(t + 1, t + 2)
-                }
-            }
-
-            var normals: [SIMD3<Float>]
-            if let normAccessor = prim.attributes["NORMAL"],
-               var rawNormals = try? reader.readVec3(accessorIndex: normAccessor),
-               rawNormals.count == positions.count {
-                if convertVRM0 {
-                    rawNormals = rawNormals.map { VRMCoordinateConverter.convertVRM0VectorToVRM1($0) }
-                }
-                let needsSanitize = rawNormals.contains { n in
-                    !n.x.isFinite || !n.y.isFinite || !n.z.isFinite || vrmLengthSquared(n) <= 1e-12
-                }
-                if needsSanitize {
-                    let fallbackNormals = Self.computeVertexNormals(positions: positions, indices: preInvertIndices)
-                    normals = (0..<rawNormals.count).map { v in
-                        let n = rawNormals[v]
-                        if n.x.isFinite && n.y.isFinite && n.z.isFinite && vrmLengthSquared(n) > 1e-12 {
-                            return vrmNormalize(n, fallback: fallbackNormals[v])
-                        }
-                        return fallbackNormals[v]
-                    }
-                } else {
-                    normals = rawNormals.map { vrmNormalize($0, fallback: SIMD3<Float>(0, 1, 0)) }
-                }
-            } else {
-                normals = Self.computeVertexNormals(positions: positions, indices: preInvertIndices)
-            }
-
-            var uvs: [SIMD2<Float>]?
-            if let uvAccessor = prim.attributes["TEXCOORD_0"] {
-                // Convert glTF top-left UV origin to RealityKit bottom-left (USD) UV origin
-                uvs = try reader.readVec2(accessorIndex: uvAccessor).map {
-                    SIMD2<Float>($0.x, 1.0 - $0.y)
-                }
-            }
-
-            var uvs1: [SIMD2<Float>]?
-            if let uv1Accessor = prim.attributes["TEXCOORD_1"] {
-                uvs1 = try reader.readVec2(accessorIndex: uv1Accessor).map {
-                    SIMD2<Float>($0.x, 1.0 - $0.y)
-                }
-            }
-
-            // Tangents & bitangents (import TANGENT or generate from UVs + normals for normal mapping)
-            var tangents: [SIMD3<Float>]?
-            var bitangents: [SIMD3<Float>]?
-            if let tanAcc = prim.attributes["TANGENT"],
-               let rawTangents = try? reader.readVec4(accessorIndex: tanAcc),
-               rawTangents.count == positions.count {
-                var tArr: [SIMD3<Float>] = []
-                var bArr: [SIMD3<Float>] = []
-                tArr.reserveCapacity(positions.count)
-                bArr.reserveCapacity(positions.count)
-                for v in 0..<positions.count {
-                    var t3 = SIMD3<Float>(rawTangents[v].x, rawTangents[v].y, rawTangents[v].z)
-                    if convertVRM0 {
-                        t3 = VRMCoordinateConverter.convertVRM0VectorToVRM1(t3)
-                    }
-                    let n = normals[v]
-                    let fallbackT = Self.orthogonalTangentFallback(for: n)
-                    let orthoT = vrmNormalize(t3 - n * vrmDot(n, t3), fallback: fallbackT)
-                    let sign: Float = rawTangents[v].w < 0 ? 1.0 : -1.0
-                    let bNorm = vrmNormalize(vrmCross(n, orthoT) * sign, fallback: vrmNormalize(vrmCross(n, fallbackT)))
-                    tArr.append(orthoT)
-                    bArr.append(bNorm)
-                }
-                tangents = tArr
-                bitangents = bArr
-            } else if let uvs, uvs.count == positions.count {
-                let computed = Self.computeTangents(positions: positions, normals: normals, uvs: uvs, indices: indices)
-                tangents = computed.tangents
-                bitangents = computed.bitangents
-            }
-
-            var part = MeshResource.Part(id: "prim_\(meshIndex)_\(primIndex)", materialIndex: 0)
-            part.positions = MeshBuffers.Positions(positions)
-            part.normals = MeshBuffers.Normals(normals)
-            if let uvs {
-                part.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
-            }
-            if let uvs1 {
-                part[MeshBuffers.custom("TEXCOORD_1", type: SIMD2<Float>.self)] = MeshBuffer(uvs1)
-            }
-            var vertexColorTint: SIMD4<Float>?
-            if let colorAcc = prim.attributes["COLOR_0"],
-               let colors = try? reader.readColor0(accessorIndex: colorAcc),
-               colors.count == positions.count,
-               !colors.isEmpty {
-                part[MeshBuffers.custom("COLOR_0", type: SIMD4<Float>.self)] = MeshBuffer(colors)
-                let first = colors[0]
-                let isUniform = colors.allSatisfy { c in
-                    abs(c.x - first.x) < 1e-4 &&
-                    abs(c.y - first.y) < 1e-4 &&
-                    abs(c.z - first.z) < 1e-4 &&
-                    abs(c.w - first.w) < 1e-4
-                }
-                if isUniform,
-                   abs(first.x - 1.0) > 1e-4 || abs(first.y - 1.0) > 1e-4 || abs(first.z - 1.0) > 1e-4 || abs(first.w - 1.0) > 1e-4 {
-                    vertexColorTint = first
-                }
-            }
-            if let tangents {
-                part.tangents = MeshBuffers.Tangents(tangents)
-            }
-            if let bitangents {
-                part.bitangents = MeshBuffers.Tangents(bitangents)
-            }
-            part.triangleIndices = MeshBuffers.TriangleIndices(indices)
-
-            // Skinning joint influences (4 or 8 influences per vertex when JOINTS_1/WEIGHTS_1 exist)
-            var fpSplitResult: VRMFirstPersonSplitResult?
-            if skeletonID != nil,
-               let jointsAcc = prim.attributes["JOINTS_0"],
-               let weightsAcc = prim.attributes["WEIGHTS_0"],
-               let jointIndices0 = try? reader.readJointIndices(accessorIndex: jointsAcc),
-               let jointWeights0 = try? reader.readVec4(accessorIndex: weightsAcc),
-               jointIndices0.count >= positions.count,
-               jointWeights0.count >= positions.count {
-                var jointIndices1: [SIMD4<UInt16>]?
-                var jointWeights1: [SIMD4<Float>]?
-                if let j1Acc = prim.attributes["JOINTS_1"],
-                   let w1Acc = prim.attributes["WEIGHTS_1"],
-                   let j1 = try? reader.readJointIndices(accessorIndex: j1Acc),
-                   let w1 = try? reader.readVec4(accessorIndex: w1Acc),
-                   j1.count >= positions.count,
-                   w1.count >= positions.count {
-                    jointIndices1 = j1
-                    jointWeights1 = w1
-                }
-
-                let influencesPerVertex = (jointIndices1 != nil && jointWeights1 != nil) ? 8 : 4
-                var influences: [MeshJointInfluence] = []
-                influences.reserveCapacity(positions.count * influencesPerVertex)
-
-                func remapJoint(_ raw: UInt16) -> Int {
-                    let idx = Int(raw)
-                    return (idx >= 0 && idx < oldToNewJointIndex.count) ? oldToNewJointIndex[idx] : 0
-                }
-                for v in 0..<positions.count {
-                    let j0 = jointIndices0[v]
-                    let w0 = SIMD4<Float>(
-                        max(jointWeights0[v].x, 0),
-                        max(jointWeights0[v].y, 0),
-                        max(jointWeights0[v].z, 0),
-                        max(jointWeights0[v].w, 0)
-                    )
-                    if let j1Arr = jointIndices1, let w1Arr = jointWeights1 {
-                        let j1 = j1Arr[v]
-                        let w1 = SIMD4<Float>(
-                            max(w1Arr[v].x, 0),
-                            max(w1Arr[v].y, 0),
-                            max(w1Arr[v].z, 0),
-                            max(w1Arr[v].w, 0)
-                        )
-                        let sum = w0.x + w0.y + w0.z + w0.w + w1.x + w1.y + w1.z + w1.w
-                        if sum > 1e-6 {
-                            let invSum = 1.0 / sum
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.x), weight: w0.x * invSum))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.y), weight: w0.y * invSum))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.z), weight: w0.z * invSum))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.w), weight: w0.w * invSum))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.x), weight: w1.x * invSum))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.y), weight: w1.y * invSum))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.z), weight: w1.z * invSum))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.w), weight: w1.w * invSum))
-                        } else {
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.x), weight: 1.0))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.y), weight: 0.0))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.z), weight: 0.0))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.w), weight: 0.0))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.x), weight: 0.0))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.y), weight: 0.0))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.z), weight: 0.0))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.w), weight: 0.0))
-                        }
-                    } else {
-                        let sum = w0.x + w0.y + w0.z + w0.w
-                        if sum > 1e-6 {
-                            let invSum = 1.0 / sum
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.x), weight: w0.x * invSum))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.y), weight: w0.y * invSum))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.z), weight: w0.z * invSum))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.w), weight: w0.w * invSum))
-                        } else {
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.x), weight: 1.0))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.y), weight: 0.0))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.z), weight: 0.0))
-                            influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.w), weight: 0.0))
-                        }
-                    }
-                }
-                part.skeletonID = skeletonID
-                part.jointInfluences = MeshResource.JointInfluences(
-                    influences: MeshBuffer(influences),
-                    influencesPerVertex: influencesPerVertex
-                )
-
-                if let headNodes = firstPersonHeadNodes, !headNodes.isEmpty, !skinJointsForSplit.isEmpty {
-                    fpSplitResult = VRMFirstPersonSplitter.splitTriangles(
-                        indices: indices,
-                        jointIndices: jointIndices0,
-                        jointWeights: jointWeights0,
-                        secondaryJointIndices: jointIndices1,
-                        secondaryJointWeights: jointWeights1,
-                        skinJoints: skinJointsForSplit,
-                        headDescendantNodes: headNodes
-                    )
-                }
-            }
-
-            // Morph Targets / BlendShapes
-            if !prim.targets.isEmpty {
-                for (tIdx, targetAttrs) in prim.targets.enumerated() {
-                    let name = tIdx < morphTargetNames.count ? morphTargetNames[tIdx] : "morph_\(tIdx)"
-                    if let dPosAcc = targetAttrs["POSITION"] {
-                        var deltaPos = try reader.readVec3(accessorIndex: dPosAcc)
-                        if convertVRM0 {
-                            deltaPos = deltaPos.map { VRMCoordinateConverter.convertVRM0PositionToVRM1($0) }
-                        }
-                        part.setBlendShapeOffsets(named: name, buffer: MeshBuffers.BlendShapeOffsets(deltaPos))
-                    }
-                }
-            }
-
-            let resolvedMatIdx: Int = (prim.material != nil && prim.material! >= 0 && prim.material! < materialMeta.count) ? prim.material! : -1
-            let resolvedOrder: Int = resolvedMatIdx >= 0 ? materialMeta[resolvedMatIdx].renderOrderOffset : 0
-            let hasOutline: Bool = resolvedMatIdx >= 0 ? materialMeta[resolvedMatIdx].hasOutline : false
-            let outlineMaskValues: [Float]? = {
-                guard hasOutline,
-                      resolvedMatIdx >= 0,
-                      resolvedMatIdx < document.materials.count,
-                      case .mtoon(let mtoon) = document.materials[resolvedMatIdx],
-                      let maskTexIdx = mtoon.outlineWidthMultiplyTextureIndex,
-                      maskTexIdx >= 0, maskTexIdx < document.gltf.textures.count,
-                      let maskImgIdx = document.gltf.textures[maskTexIdx].source,
-                      let uvs,
-                      uvs.count == positions.count,
-                      let gMap = greenChannels[maskImgIdx],
-                      gMap.width > 0, gMap.height > 0
-                else {
-                    return nil
-                }
-                let sampler: GLTFSampler? = {
-                    guard maskTexIdx >= 0, maskTexIdx < document.gltf.textures.count,
-                          let sIdx = document.gltf.textures[maskTexIdx].sampler,
-                          sIdx >= 0, sIdx < document.gltf.samplers.count
-                    else { return nil }
-                    return document.gltf.samplers[sIdx]
-                }()
-                let wrapS = sampler?.wrapS ?? 10497
-                let wrapT = sampler?.wrapT ?? 10497
-                let cosR = cos(mtoon.textureRotation)
-                let sinR = sin(mtoon.textureRotation)
-                var out = [Float](repeating: 1.0, count: positions.count)
-                for v in 0..<positions.count {
-                    // Convert RealityKit bottom-left UV back to glTF top-left image UV and apply KHR_texture_transform
-                    let rawU = uvs[v].x
-                    let rawV = 1.0 - uvs[v].y
-                    let su = rawU * mtoon.textureScale.x
-                    let sv = rawV * mtoon.textureScale.y
-                    let tu = su * cosR - sv * sinR + mtoon.textureOffset.x
-                    let tv = su * sinR + sv * cosR + mtoon.textureOffset.y
-                    let u = Self.wrapUV(tu, mode: wrapS)
-                    let gltfV = Self.wrapUV(tv, mode: wrapT)
-                    let px = min(max(Int((u * Float(max(gMap.width - 1, 0))).rounded()), 0), gMap.width - 1)
-                    let py = min(max(Int((gltfV * Float(max(gMap.height - 1, 0))).rounded()), 0), gMap.height - 1)
-                    out[v] = gMap.values[py * gMap.width + px]
-                }
-                return out
-            }()
-
-            func makeMaskedOutlinePart(from sourcePart: MeshResource.Part, sourceIndices: [UInt32], id: String, materialIndex: Int) -> MeshResource.Part? {
-                var op = sourcePart
-                op.id = id
-                op.materialIndex = materialIndex
-                guard let mask = outlineMaskValues else {
-                    return op
-                }
-                var maskedNormals = normals
-                for v in 0..<maskedNormals.count {
-                    maskedNormals[v] = maskedNormals[v] * mask[v]
-                }
-                op.normals = MeshBuffers.Normals(maskedNormals)
-
-                // Drop triangles completely masked to 0 (e.g., mouth interior & lips) to prevent Z-fighting
-                var keptIndices: [UInt32] = []
-                keptIndices.reserveCapacity(sourceIndices.count)
-                let triCount = sourceIndices.count / 3
-                for t in 0..<triCount {
-                    let i0 = sourceIndices[t * 3]
-                    let i1 = sourceIndices[t * 3 + 1]
-                    let i2 = sourceIndices[t * 3 + 2]
-                    let m0 = Int(i0) < mask.count ? mask[Int(i0)] : 1.0
-                    let m1 = Int(i1) < mask.count ? mask[Int(i1)] : 1.0
-                    let m2 = Int(i2) < mask.count ? mask[Int(i2)] : 1.0
-                    if m0 > 1e-4 || m1 > 1e-4 || m2 > 1e-4 {
-                        keptIndices.append(i0); keptIndices.append(i1); keptIndices.append(i2)
-                    }
-                }
-                guard !keptIndices.isEmpty else { return nil }
-                op.triangleIndices = MeshBuffers.TriangleIndices(keptIndices)
-                return op
-            }
-
-            let bucketKey: VRMRenderBucketKey = {
-                guard resolvedMatIdx >= 0, resolvedMatIdx < document.materials.count else {
-                    return VRMRenderBucketKey(category: .opaqueOrMask, renderOrderOffset: 0)
-                }
-                switch document.materials[resolvedMatIdx] {
-                case .mtoon(let m) where m.alphaMode == .blend:
-                    let cat: VRMRenderBucketCategory = m.transparentWithZWrite ? .transparentWithZWrite : .transparentOverlay
-                    return VRMRenderBucketKey(category: cat, renderOrderOffset: resolvedOrder)
-                case .pbr(let s) where s.alphaMode == .blend,
-                     .unlit(let s) where s.alphaMode == .blend:
-                    let cat: VRMRenderBucketCategory = s.transparentWithZWrite ? .transparentWithZWrite : .transparentOverlay
-                    return VRMRenderBucketKey(category: cat, renderOrderOffset: resolvedOrder)
-                default:
-                    return VRMRenderBucketKey(category: .opaqueOrMask, renderOrderOffset: 0)
-                }
-            }()
-
-            func appendToBucket(
-                _ dict: inout [VRMRenderBucketKey: BucketAccumulator],
-                part sourcePart: MeshResource.Part,
-                partIndices: [UInt32],
-                partID: String,
-                outlineID: String
-            ) {
-                var acc = dict[bucketKey] ?? BucketAccumulator()
-                var p = sourcePart
-                p.id = partID
-                p.materialIndex = acc.materialIndices.count
-                acc.parts.append(p)
-                acc.materialIndices.append(resolvedMatIdx)
-                acc.vertexColorTints.append(vertexColorTint)
-                if hasOutline,
-                   let op = makeMaskedOutlinePart(
-                       from: p,
-                       sourceIndices: partIndices,
-                       id: outlineID,
-                       materialIndex: acc.outlineMaterialIndices.count
-                   ) {
-                    acc.outlineParts.append(op)
-                    acc.outlineMaterialIndices.append(resolvedMatIdx)
-                    acc.outlineVertexColorTints.append(vertexColorTint)
-                }
-                dict[bucketKey] = acc
-            }
-
-            if let split = fpSplitResult {
-                if !split.bodyIndices.isEmpty {
-                    var bodyPart = part
-                    bodyPart.triangleIndices = MeshBuffers.TriangleIndices(split.bodyIndices)
-                    appendToBucket(
-                        &bodyAccum,
-                        part: bodyPart,
-                        partIndices: split.bodyIndices,
-                        partID: "prim_\(meshIndex)_\(primIndex)",
-                        outlineID: "outline_\(meshIndex)_\(primIndex)"
-                    )
-                }
-                if !split.headIndices.isEmpty {
-                    var headPart = part
-                    headPart.triangleIndices = MeshBuffers.TriangleIndices(split.headIndices)
-                    appendToBucket(
-                        &headAccum,
-                        part: headPart,
-                        partIndices: split.headIndices,
-                        partID: "head_prim_\(meshIndex)_\(primIndex)",
-                        outlineID: "head_outline_\(meshIndex)_\(primIndex)"
-                    )
-                }
-            } else {
-                appendToBucket(
-                    &bodyAccum,
-                    part: part,
-                    partIndices: indices,
-                    partID: "prim_\(meshIndex)_\(primIndex)",
-                    outlineID: "outline_\(meshIndex)_\(primIndex)"
-                )
-            }
+            try preparePrimitive(
+                prim,
+                primIndex: primIndex,
+                meshIndex: meshIndex,
+                document: document,
+                reader: reader,
+                materialMeta: materialMeta,
+                greenChannels: greenChannels,
+                skeletonID: skeletonID,
+                skinJointsForSplit: skinJointsForSplit,
+                oldToNewJointIndex: oldToNewJointIndex,
+                firstPersonHeadNodes: firstPersonHeadNodes,
+                morphTargetNames: morphTargetNames,
+                invertWinding: invertWinding,
+                bodyAccum: &bodyAccum,
+                headAccum: &headAccum
+            )
         }
 
-        func makeMeshContents(idSuffix: String, parts list: [MeshResource.Part]) -> MeshResource.Contents? {
-            guard !list.isEmpty else { return nil }
-            var c = MeshResource.Contents()
-            if let skeleton {
-                c.skeletons = MeshSkeletonCollection([skeleton])
-            }
-            let modelID = "mesh_\(meshIndex)\(idSuffix)"
-            c.models = MeshModelCollection([MeshResource.Model(id: modelID, parts: list)])
-            c.instances = MeshInstanceCollection([MeshResource.Instance(id: "inst_\(meshIndex)\(idSuffix)", model: modelID)])
-            return c
-        }
-
-        func prepareBuckets(
-            _ dict: [VRMRenderBucketKey: BucketAccumulator],
-            prefix: String
-        ) -> [VRMPreparedMeshBucket] {
-            var out: [VRMPreparedMeshBucket] = []
-            for (idx, key) in dict.keys.sorted().enumerated() {
-                guard let acc = dict[key],
-                      let surfaceContents = makeMeshContents(idSuffix: "\(prefix)_b\(idx)", parts: acc.parts)
-                else { continue }
-                let outlineContents = makeMeshContents(idSuffix: "\(prefix)_b\(idx)_outline", parts: acc.outlineParts)
-                out.append(VRMPreparedMeshBucket(
-                    key: key,
-                    surfaceContents: surfaceContents,
-                    materialIndices: acc.materialIndices,
-                    vertexColorTints: acc.vertexColorTints,
-                    outlineContents: outlineContents,
-                    outlineMaterialIndices: acc.outlineMaterialIndices,
-                    outlineVertexColorTints: acc.outlineVertexColorTints
-                ))
-            }
-            return out
-        }
-
-        let bodyBuckets = prepareBuckets(bodyAccum, prefix: "")
-        let headBuckets = prepareBuckets(headAccum, prefix: "_head")
+        let bodyBuckets = prepareBuckets(bodyAccum, meshIndex: meshIndex, prefix: "", skeleton: skeleton)
+        let headBuckets = prepareBuckets(headAccum, meshIndex: meshIndex, prefix: "_head", skeleton: skeleton)
 
         return VRMPreparedMesh(
             bodyBuckets: bodyBuckets,
@@ -701,6 +278,611 @@ enum VRMMeshBuilder {
             jointNames: jointNames,
             morphTargetNames: morphTargetNames
         )
+    }
+
+    // MARK: - Primitive Preparation Helpers
+
+    private static func preparePrimitive(
+        _ prim: GLTFPrimitive,
+        primIndex: Int,
+        meshIndex: Int,
+        document: VRMDocument,
+        reader: GLTFBufferReader,
+        materialMeta: [VRMMaterialMeshMeta],
+        greenChannels: [Int: VRMGreenChannelMap],
+        skeletonID: String?,
+        skinJointsForSplit: [Int],
+        oldToNewJointIndex: [Int],
+        firstPersonHeadNodes: Set<Int>?,
+        morphTargetNames: [String],
+        invertWinding: Bool,
+        bodyAccum: inout [VRMRenderBucketKey: BucketAccumulator],
+        headAccum: inout [VRMRenderBucketKey: BucketAccumulator]
+    ) throws {
+        guard prim.mode == .triangles || prim.mode == .triangleStrip || prim.mode == .triangleFan,
+              let posAccessor = prim.attributes["POSITION"] else {
+            return
+        }
+
+        let convertVRM0 = document.requiresVRM0CoordinateConversion
+        var positions = try reader.readVec3(accessorIndex: posAccessor)
+        if convertVRM0 {
+            positions = positions.map { VRMCoordinateConverter.convertVRM0PositionToVRM1($0) }
+        }
+
+        let rawIndices: [UInt32]
+        if let idxAccessor = prim.indices {
+            rawIndices = try reader.readIndices(accessorIndex: idxAccessor)
+        } else {
+            rawIndices = (0..<UInt32(positions.count)).map { $0 }
+        }
+
+        let preInvertIndices = Self.triangulate(indices: rawIndices, mode: prim.mode)
+        guard !preInvertIndices.isEmpty else { return }
+        var indices = preInvertIndices
+        if invertWinding {
+            for t in stride(from: 0, to: indices.count - 2, by: 3) {
+                indices.swapAt(t + 1, t + 2)
+            }
+        }
+
+        let normals = resolveNormals(
+            for: prim,
+            positions: positions,
+            preInvertIndices: preInvertIndices,
+            reader: reader,
+            convertVRM0: convertVRM0
+        )
+
+        var uvs: [SIMD2<Float>]?
+        if let uvAccessor = prim.attributes["TEXCOORD_0"] {
+            // Convert glTF top-left UV origin to RealityKit bottom-left (USD) UV origin
+            uvs = try reader.readVec2(accessorIndex: uvAccessor).map {
+                SIMD2<Float>($0.x, 1.0 - $0.y)
+            }
+        }
+
+        var uvs1: [SIMD2<Float>]?
+        if let uv1Accessor = prim.attributes["TEXCOORD_1"] {
+            uvs1 = try reader.readVec2(accessorIndex: uv1Accessor).map {
+                SIMD2<Float>($0.x, 1.0 - $0.y)
+            }
+        }
+
+        let tangentResult = resolveTangents(
+            for: prim,
+            positions: positions,
+            normals: normals,
+            uvs: uvs,
+            indices: indices,
+            reader: reader,
+            convertVRM0: convertVRM0
+        )
+
+        var part = MeshResource.Part(id: "prim_\(meshIndex)_\(primIndex)", materialIndex: 0)
+        part.positions = MeshBuffers.Positions(positions)
+        part.normals = MeshBuffers.Normals(normals)
+        if let uvs {
+            part.textureCoordinates = MeshBuffers.TextureCoordinates(uvs)
+        }
+        if let uvs1 {
+            part[MeshBuffers.custom("TEXCOORD_1", type: SIMD2<Float>.self)] = MeshBuffer(uvs1)
+        }
+        let vertexColorTint = applyVertexColors(to: &part, prim: prim, vertexCount: positions.count, reader: reader)
+        if let tangentResult {
+            part.tangents = MeshBuffers.Tangents(tangentResult.tangents)
+            part.bitangents = MeshBuffers.Tangents(tangentResult.bitangents)
+        }
+        part.triangleIndices = MeshBuffers.TriangleIndices(indices)
+
+        let fpSplitResult = applySkinning(
+            to: &part,
+            prim: prim,
+            vertexCount: positions.count,
+            indices: indices,
+            reader: reader,
+            skeletonID: skeletonID,
+            skinJointsForSplit: skinJointsForSplit,
+            oldToNewJointIndex: oldToNewJointIndex,
+            firstPersonHeadNodes: firstPersonHeadNodes
+        )
+
+        try applyMorphTargets(
+            to: &part,
+            prim: prim,
+            morphTargetNames: morphTargetNames,
+            reader: reader,
+            convertVRM0: convertVRM0
+        )
+
+        let resolvedMatIdx: Int = (prim.material != nil && prim.material! >= 0 && prim.material! < materialMeta.count) ? prim.material! : -1
+        let resolvedOrder: Int = resolvedMatIdx >= 0 ? materialMeta[resolvedMatIdx].renderOrderOffset : 0
+        let hasOutline: Bool = resolvedMatIdx >= 0 ? materialMeta[resolvedMatIdx].hasOutline : false
+        let outlineMaskValues = hasOutline
+            ? sampleOutlineMaskValues(
+                materialIndex: resolvedMatIdx,
+                document: document,
+                uvs: uvs,
+                vertexCount: positions.count,
+                greenChannels: greenChannels
+            )
+            : nil
+
+        let bucketKey = resolveBucketKey(
+            materialIndex: resolvedMatIdx,
+            materials: document.materials,
+            renderOrderOffset: resolvedOrder
+        )
+
+        if let split = fpSplitResult {
+            if !split.bodyIndices.isEmpty {
+                var bodyPart = part
+                bodyPart.triangleIndices = MeshBuffers.TriangleIndices(split.bodyIndices)
+                appendToBucket(
+                    &bodyAccum,
+                    bucketKey: bucketKey,
+                    sourcePart: bodyPart,
+                    partIndices: split.bodyIndices,
+                    partID: "prim_\(meshIndex)_\(primIndex)",
+                    outlineID: "outline_\(meshIndex)_\(primIndex)",
+                    resolvedMatIdx: resolvedMatIdx,
+                    vertexColorTint: vertexColorTint,
+                    hasOutline: hasOutline,
+                    normals: normals,
+                    outlineMaskValues: outlineMaskValues
+                )
+            }
+            if !split.headIndices.isEmpty {
+                var headPart = part
+                headPart.triangleIndices = MeshBuffers.TriangleIndices(split.headIndices)
+                appendToBucket(
+                    &headAccum,
+                    bucketKey: bucketKey,
+                    sourcePart: headPart,
+                    partIndices: split.headIndices,
+                    partID: "head_prim_\(meshIndex)_\(primIndex)",
+                    outlineID: "head_outline_\(meshIndex)_\(primIndex)",
+                    resolvedMatIdx: resolvedMatIdx,
+                    vertexColorTint: vertexColorTint,
+                    hasOutline: hasOutline,
+                    normals: normals,
+                    outlineMaskValues: outlineMaskValues
+                )
+            }
+        } else {
+            appendToBucket(
+                &bodyAccum,
+                bucketKey: bucketKey,
+                sourcePart: part,
+                partIndices: indices,
+                partID: "prim_\(meshIndex)_\(primIndex)",
+                outlineID: "outline_\(meshIndex)_\(primIndex)",
+                resolvedMatIdx: resolvedMatIdx,
+                vertexColorTint: vertexColorTint,
+                hasOutline: hasOutline,
+                normals: normals,
+                outlineMaskValues: outlineMaskValues
+            )
+        }
+    }
+
+    private static func resolveNormals(
+        for prim: GLTFPrimitive,
+        positions: [SIMD3<Float>],
+        preInvertIndices: [UInt32],
+        reader: GLTFBufferReader,
+        convertVRM0: Bool
+    ) -> [SIMD3<Float>] {
+        if let normAccessor = prim.attributes["NORMAL"],
+           var rawNormals = try? reader.readVec3(accessorIndex: normAccessor),
+           rawNormals.count == positions.count {
+            if convertVRM0 {
+                rawNormals = rawNormals.map { VRMCoordinateConverter.convertVRM0VectorToVRM1($0) }
+            }
+            let needsSanitize = rawNormals.contains { n in
+                !n.x.isFinite || !n.y.isFinite || !n.z.isFinite || vrmLengthSquared(n) <= 1e-12
+            }
+            if needsSanitize {
+                let fallbackNormals = Self.computeVertexNormals(positions: positions, indices: preInvertIndices)
+                return (0..<rawNormals.count).map { v in
+                    let n = rawNormals[v]
+                    if n.x.isFinite && n.y.isFinite && n.z.isFinite && vrmLengthSquared(n) > 1e-12 {
+                        return vrmNormalize(n, fallback: fallbackNormals[v])
+                    }
+                    return fallbackNormals[v]
+                }
+            }
+            return rawNormals.map { vrmNormalize($0, fallback: SIMD3<Float>(0, 1, 0)) }
+        }
+        return Self.computeVertexNormals(positions: positions, indices: preInvertIndices)
+    }
+
+    private static func resolveTangents(
+        for prim: GLTFPrimitive,
+        positions: [SIMD3<Float>],
+        normals: [SIMD3<Float>],
+        uvs: [SIMD2<Float>]?,
+        indices: [UInt32],
+        reader: GLTFBufferReader,
+        convertVRM0: Bool
+    ) -> (tangents: [SIMD3<Float>], bitangents: [SIMD3<Float>])? {
+        if let tanAcc = prim.attributes["TANGENT"],
+           let rawTangents = try? reader.readVec4(accessorIndex: tanAcc),
+           rawTangents.count == positions.count {
+            var tArr: [SIMD3<Float>] = []
+            var bArr: [SIMD3<Float>] = []
+            tArr.reserveCapacity(positions.count)
+            bArr.reserveCapacity(positions.count)
+            for v in 0..<positions.count {
+                var t3 = SIMD3<Float>(rawTangents[v].x, rawTangents[v].y, rawTangents[v].z)
+                if convertVRM0 {
+                    t3 = VRMCoordinateConverter.convertVRM0VectorToVRM1(t3)
+                }
+                let n = normals[v]
+                let fallbackT = Self.orthogonalTangentFallback(for: n)
+                let orthoT = vrmNormalize(t3 - n * vrmDot(n, t3), fallback: fallbackT)
+                let sign: Float = rawTangents[v].w < 0 ? 1.0 : -1.0
+                let bNorm = vrmNormalize(vrmCross(n, orthoT) * sign, fallback: vrmNormalize(vrmCross(n, fallbackT)))
+                tArr.append(orthoT)
+                bArr.append(bNorm)
+            }
+            return (tArr, bArr)
+        } else if let uvs, uvs.count == positions.count {
+            return Self.computeTangents(positions: positions, normals: normals, uvs: uvs, indices: indices)
+        }
+        return nil
+    }
+
+    private static func applyVertexColors(
+        to part: inout MeshResource.Part,
+        prim: GLTFPrimitive,
+        vertexCount: Int,
+        reader: GLTFBufferReader
+    ) -> SIMD4<Float>? {
+        guard let colorAcc = prim.attributes["COLOR_0"],
+              let colors = try? reader.readColor0(accessorIndex: colorAcc),
+              colors.count == vertexCount,
+              !colors.isEmpty else {
+            return nil
+        }
+        part[MeshBuffers.custom("COLOR_0", type: SIMD4<Float>.self)] = MeshBuffer(colors)
+        let first = colors[0]
+        let isUniform = colors.allSatisfy { c in
+            abs(c.x - first.x) < 1e-4 &&
+            abs(c.y - first.y) < 1e-4 &&
+            abs(c.z - first.z) < 1e-4 &&
+            abs(c.w - first.w) < 1e-4
+        }
+        if isUniform,
+           abs(first.x - 1.0) > 1e-4 || abs(first.y - 1.0) > 1e-4 || abs(first.z - 1.0) > 1e-4 || abs(first.w - 1.0) > 1e-4 {
+            return first
+        }
+        return nil
+    }
+
+    private static func applySkinning(
+        to part: inout MeshResource.Part,
+        prim: GLTFPrimitive,
+        vertexCount: Int,
+        indices: [UInt32],
+        reader: GLTFBufferReader,
+        skeletonID: String?,
+        skinJointsForSplit: [Int],
+        oldToNewJointIndex: [Int],
+        firstPersonHeadNodes: Set<Int>?
+    ) -> VRMFirstPersonSplitResult? {
+        guard let skeletonID,
+              let jointsAcc = prim.attributes["JOINTS_0"],
+              let weightsAcc = prim.attributes["WEIGHTS_0"],
+              let jointIndices0 = try? reader.readJointIndices(accessorIndex: jointsAcc),
+              let jointWeights0 = try? reader.readVec4(accessorIndex: weightsAcc),
+              jointIndices0.count >= vertexCount,
+              jointWeights0.count >= vertexCount else {
+            return nil
+        }
+
+        var jointIndices1: [SIMD4<UInt16>]?
+        var jointWeights1: [SIMD4<Float>]?
+        if let j1Acc = prim.attributes["JOINTS_1"],
+           let w1Acc = prim.attributes["WEIGHTS_1"],
+           let j1 = try? reader.readJointIndices(accessorIndex: j1Acc),
+           let w1 = try? reader.readVec4(accessorIndex: w1Acc),
+           j1.count >= vertexCount,
+           w1.count >= vertexCount {
+            jointIndices1 = j1
+            jointWeights1 = w1
+        }
+
+        let influencesPerVertex = (jointIndices1 != nil && jointWeights1 != nil) ? 8 : 4
+        var influences: [MeshJointInfluence] = []
+        influences.reserveCapacity(vertexCount * influencesPerVertex)
+
+        func remapJoint(_ raw: UInt16) -> Int {
+            let idx = Int(raw)
+            return (idx >= 0 && idx < oldToNewJointIndex.count) ? oldToNewJointIndex[idx] : 0
+        }
+
+        for v in 0..<vertexCount {
+            let j0 = jointIndices0[v]
+            let w0 = SIMD4<Float>(
+                max(jointWeights0[v].x, 0),
+                max(jointWeights0[v].y, 0),
+                max(jointWeights0[v].z, 0),
+                max(jointWeights0[v].w, 0)
+            )
+            if let j1Arr = jointIndices1, let w1Arr = jointWeights1 {
+                let j1 = j1Arr[v]
+                let w1 = SIMD4<Float>(
+                    max(w1Arr[v].x, 0),
+                    max(w1Arr[v].y, 0),
+                    max(w1Arr[v].z, 0),
+                    max(w1Arr[v].w, 0)
+                )
+                let sum = w0.x + w0.y + w0.z + w0.w + w1.x + w1.y + w1.z + w1.w
+                if sum > 1e-6 {
+                    let invSum = 1.0 / sum
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.x), weight: w0.x * invSum))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.y), weight: w0.y * invSum))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.z), weight: w0.z * invSum))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.w), weight: w0.w * invSum))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.x), weight: w1.x * invSum))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.y), weight: w1.y * invSum))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.z), weight: w1.z * invSum))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.w), weight: w1.w * invSum))
+                } else {
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.x), weight: 1.0))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.y), weight: 0.0))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.z), weight: 0.0))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.w), weight: 0.0))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.x), weight: 0.0))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.y), weight: 0.0))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.z), weight: 0.0))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j1.w), weight: 0.0))
+                }
+            } else {
+                let sum = w0.x + w0.y + w0.z + w0.w
+                if sum > 1e-6 {
+                    let invSum = 1.0 / sum
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.x), weight: w0.x * invSum))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.y), weight: w0.y * invSum))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.z), weight: w0.z * invSum))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.w), weight: w0.w * invSum))
+                } else {
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.x), weight: 1.0))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.y), weight: 0.0))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.z), weight: 0.0))
+                    influences.append(MeshJointInfluence(jointIndex: remapJoint(j0.w), weight: 0.0))
+                }
+            }
+        }
+
+        part.skeletonID = skeletonID
+        part.jointInfluences = MeshResource.JointInfluences(
+            influences: MeshBuffer(influences),
+            influencesPerVertex: influencesPerVertex
+        )
+
+        if let headNodes = firstPersonHeadNodes, !headNodes.isEmpty, !skinJointsForSplit.isEmpty {
+            return VRMFirstPersonSplitter.splitTriangles(
+                indices: indices,
+                jointIndices: jointIndices0,
+                jointWeights: jointWeights0,
+                secondaryJointIndices: jointIndices1,
+                secondaryJointWeights: jointWeights1,
+                skinJoints: skinJointsForSplit,
+                headDescendantNodes: headNodes
+            )
+        }
+        return nil
+    }
+
+    private static func applyMorphTargets(
+        to part: inout MeshResource.Part,
+        prim: GLTFPrimitive,
+        morphTargetNames: [String],
+        reader: GLTFBufferReader,
+        convertVRM0: Bool
+    ) throws {
+        guard !prim.targets.isEmpty else { return }
+        for (tIdx, targetAttrs) in prim.targets.enumerated() {
+            let name = tIdx < morphTargetNames.count ? morphTargetNames[tIdx] : "morph_\(tIdx)"
+            if let dPosAcc = targetAttrs["POSITION"] {
+                var deltaPos = try reader.readVec3(accessorIndex: dPosAcc)
+                if convertVRM0 {
+                    deltaPos = deltaPos.map { VRMCoordinateConverter.convertVRM0PositionToVRM1($0) }
+                }
+                part.setBlendShapeOffsets(named: name, buffer: MeshBuffers.BlendShapeOffsets(deltaPos))
+            }
+        }
+    }
+
+    private static func sampleOutlineMaskValues(
+        materialIndex: Int,
+        document: VRMDocument,
+        uvs: [SIMD2<Float>]?,
+        vertexCount: Int,
+        greenChannels: [Int: VRMGreenChannelMap]
+    ) -> [Float]? {
+        guard materialIndex >= 0,
+              materialIndex < document.materials.count,
+              case .mtoon(let mtoon) = document.materials[materialIndex],
+              let maskTexIdx = mtoon.outlineWidthMultiplyTextureIndex,
+              maskTexIdx >= 0, maskTexIdx < document.gltf.textures.count,
+              let maskImgIdx = document.gltf.textures[maskTexIdx].source,
+              let uvs,
+              uvs.count == vertexCount,
+              let gMap = greenChannels[maskImgIdx],
+              gMap.width > 0, gMap.height > 0
+        else {
+            return nil
+        }
+
+        let sampler: GLTFSampler? = {
+            guard maskTexIdx >= 0, maskTexIdx < document.gltf.textures.count,
+                  let sIdx = document.gltf.textures[maskTexIdx].sampler,
+                  sIdx >= 0, sIdx < document.gltf.samplers.count
+            else { return nil }
+            return document.gltf.samplers[sIdx]
+        }()
+        let wrapS = sampler?.wrapS ?? 10497
+        let wrapT = sampler?.wrapT ?? 10497
+        let cosR = cos(mtoon.textureRotation)
+        let sinR = sin(mtoon.textureRotation)
+        var out = [Float](repeating: 1.0, count: vertexCount)
+        for v in 0..<vertexCount {
+            // Convert RealityKit bottom-left UV back to glTF top-left image UV and apply KHR_texture_transform
+            let rawU = uvs[v].x
+            let rawV = 1.0 - uvs[v].y
+            let su = rawU * mtoon.textureScale.x
+            let sv = rawV * mtoon.textureScale.y
+            let tu = su * cosR - sv * sinR + mtoon.textureOffset.x
+            let tv = su * sinR + sv * cosR + mtoon.textureOffset.y
+            let u = Self.wrapUV(tu, mode: wrapS)
+            let gltfV = Self.wrapUV(tv, mode: wrapT)
+            let px = min(max(Int((u * Float(max(gMap.width - 1, 0))).rounded()), 0), gMap.width - 1)
+            let py = min(max(Int((gltfV * Float(max(gMap.height - 1, 0))).rounded()), 0), gMap.height - 1)
+            out[v] = gMap.values[py * gMap.width + px]
+        }
+        return out
+    }
+
+    private static func makeMaskedOutlinePart(
+        from sourcePart: MeshResource.Part,
+        normals: [SIMD3<Float>],
+        outlineMaskValues: [Float]?,
+        sourceIndices: [UInt32],
+        id: String,
+        materialIndex: Int
+    ) -> MeshResource.Part? {
+        var op = sourcePart
+        op.id = id
+        op.materialIndex = materialIndex
+        guard let mask = outlineMaskValues else {
+            return op
+        }
+        var maskedNormals = normals
+        for v in 0..<maskedNormals.count {
+            maskedNormals[v] = maskedNormals[v] * mask[v]
+        }
+        op.normals = MeshBuffers.Normals(maskedNormals)
+
+        // Drop triangles completely masked to 0 (e.g., mouth interior & lips) to prevent Z-fighting
+        var keptIndices: [UInt32] = []
+        keptIndices.reserveCapacity(sourceIndices.count)
+        let triCount = sourceIndices.count / 3
+        for t in 0..<triCount {
+            let i0 = sourceIndices[t * 3]
+            let i1 = sourceIndices[t * 3 + 1]
+            let i2 = sourceIndices[t * 3 + 2]
+            let m0 = Int(i0) < mask.count ? mask[Int(i0)] : 1.0
+            let m1 = Int(i1) < mask.count ? mask[Int(i1)] : 1.0
+            let m2 = Int(i2) < mask.count ? mask[Int(i2)] : 1.0
+            if m0 > 1e-4 || m1 > 1e-4 || m2 > 1e-4 {
+                keptIndices.append(i0); keptIndices.append(i1); keptIndices.append(i2)
+            }
+        }
+        guard !keptIndices.isEmpty else { return nil }
+        op.triangleIndices = MeshBuffers.TriangleIndices(keptIndices)
+        return op
+    }
+
+    private static func resolveBucketKey(
+        materialIndex: Int,
+        materials: [VRMMaterial],
+        renderOrderOffset: Int
+    ) -> VRMRenderBucketKey {
+        guard materialIndex >= 0, materialIndex < materials.count else {
+            return VRMRenderBucketKey(category: .opaqueOrMask, renderOrderOffset: 0)
+        }
+        switch materials[materialIndex] {
+        case .mtoon(let m) where m.alphaMode == .blend:
+            let cat: VRMRenderBucketCategory = m.transparentWithZWrite ? .transparentWithZWrite : .transparentOverlay
+            return VRMRenderBucketKey(category: cat, renderOrderOffset: renderOrderOffset)
+        case .pbr(let s) where s.alphaMode == .blend,
+             .unlit(let s) where s.alphaMode == .blend:
+            let cat: VRMRenderBucketCategory = s.transparentWithZWrite ? .transparentWithZWrite : .transparentOverlay
+            return VRMRenderBucketKey(category: cat, renderOrderOffset: renderOrderOffset)
+        default:
+            return VRMRenderBucketKey(category: .opaqueOrMask, renderOrderOffset: 0)
+        }
+    }
+
+    private static func appendToBucket(
+        _ dict: inout [VRMRenderBucketKey: BucketAccumulator],
+        bucketKey: VRMRenderBucketKey,
+        sourcePart: MeshResource.Part,
+        partIndices: [UInt32],
+        partID: String,
+        outlineID: String,
+        resolvedMatIdx: Int,
+        vertexColorTint: SIMD4<Float>?,
+        hasOutline: Bool,
+        normals: [SIMD3<Float>],
+        outlineMaskValues: [Float]?
+    ) {
+        var acc = dict[bucketKey] ?? BucketAccumulator()
+        var p = sourcePart
+        p.id = partID
+        p.materialIndex = acc.materialIndices.count
+        acc.parts.append(p)
+        acc.materialIndices.append(resolvedMatIdx)
+        acc.vertexColorTints.append(vertexColorTint)
+        if hasOutline,
+           let op = makeMaskedOutlinePart(
+               from: p,
+               normals: normals,
+               outlineMaskValues: outlineMaskValues,
+               sourceIndices: partIndices,
+               id: outlineID,
+               materialIndex: acc.outlineMaterialIndices.count
+           ) {
+            acc.outlineParts.append(op)
+            acc.outlineMaterialIndices.append(resolvedMatIdx)
+            acc.outlineVertexColorTints.append(vertexColorTint)
+        }
+        dict[bucketKey] = acc
+    }
+
+    private static func makeMeshContents(
+        meshIndex: Int,
+        idSuffix: String,
+        parts list: [MeshResource.Part],
+        skeleton: MeshResource.Skeleton?
+    ) -> MeshResource.Contents? {
+        guard !list.isEmpty else { return nil }
+        var c = MeshResource.Contents()
+        if let skeleton {
+            c.skeletons = MeshSkeletonCollection([skeleton])
+        }
+        let modelID = "mesh_\(meshIndex)\(idSuffix)"
+        c.models = MeshModelCollection([MeshResource.Model(id: modelID, parts: list)])
+        c.instances = MeshInstanceCollection([MeshResource.Instance(id: "inst_\(meshIndex)\(idSuffix)", model: modelID)])
+        return c
+    }
+
+    private static func prepareBuckets(
+        _ dict: [VRMRenderBucketKey: BucketAccumulator],
+        meshIndex: Int,
+        prefix: String,
+        skeleton: MeshResource.Skeleton?
+    ) -> [VRMPreparedMeshBucket] {
+        var out: [VRMPreparedMeshBucket] = []
+        for (idx, key) in dict.keys.sorted().enumerated() {
+            guard let acc = dict[key],
+                  let surfaceContents = makeMeshContents(meshIndex: meshIndex, idSuffix: "\(prefix)_b\(idx)", parts: acc.parts, skeleton: skeleton)
+            else { continue }
+            let outlineContents = makeMeshContents(meshIndex: meshIndex, idSuffix: "\(prefix)_b\(idx)_outline", parts: acc.outlineParts, skeleton: skeleton)
+            out.append(VRMPreparedMeshBucket(
+                key: key,
+                surfaceContents: surfaceContents,
+                materialIndices: acc.materialIndices,
+                vertexColorTints: acc.vertexColorTints,
+                outlineContents: outlineContents,
+                outlineMaterialIndices: acc.outlineMaterialIndices,
+                outlineVertexColorTints: acc.outlineVertexColorTints
+            ))
+        }
+        return out
     }
 
     // MARK: - Geometry Helpers (Triangulation, Normals, Tangents)
