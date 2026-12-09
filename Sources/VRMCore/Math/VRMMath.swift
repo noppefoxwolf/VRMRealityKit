@@ -462,6 +462,52 @@ public enum VRMCoordinateConverter {
     }
 }
 
+// MARK: - Color Space Conversion (IEC 61966-2-1)
+
+/// Shared sRGB <-> Linear RGB transfer functions used across VRM 0.x material migration,
+/// RealityKit material/texture generation, and directional light conversion.
+public enum VRMColorSpace {
+    /// IEC 61966-2-1 sRGB -> Linear RGB transfer function.
+    @inlinable
+    public static func sRGBToLinear(_ c: Float) -> Float {
+        let clamped = max(c, 0.0)
+        if clamped <= 0.04045 {
+            return clamped / 12.92
+        }
+        return pow((clamped + 0.055) / 1.055, 2.4)
+    }
+
+    @inlinable
+    public static func sRGBToLinear(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3<Float>(sRGBToLinear(v.x), sRGBToLinear(v.y), sRGBToLinear(v.z))
+    }
+
+    @inlinable
+    public static func sRGBToLinear(_ v: SIMD4<Float>) -> SIMD4<Float> {
+        SIMD4<Float>(sRGBToLinear(v.x), sRGBToLinear(v.y), sRGBToLinear(v.z), v.w)
+    }
+
+    /// IEC 61966-2-1 Linear RGB -> sRGB transfer function.
+    @inlinable
+    public static func linearToSRGB(_ linear: Float) -> Float {
+        let c = max(linear, 0.0)
+        if c <= 0.0031308 {
+            return c * 12.92
+        }
+        return 1.055 * pow(c, 1.0 / 2.4) - 0.055
+    }
+
+    @inlinable
+    public static func linearToSRGB(_ v: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3<Float>(linearToSRGB(v.x), linearToSRGB(v.y), linearToSRGB(v.z))
+    }
+
+    @inlinable
+    public static func linearToSRGB(_ v: SIMD4<Float>) -> SIMD4<Float> {
+        SIMD4<Float>(linearToSRGB(v.x), linearToSRGB(v.y), linearToSRGB(v.z), v.w)
+    }
+}
+
 // MARK: - Apple simd Bridging
 
 #if canImport(simd)

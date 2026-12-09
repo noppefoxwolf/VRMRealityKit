@@ -206,4 +206,31 @@ struct GLTFBufferReaderTests {
         #expect(try reader.readIndices(accessorIndex: 1) == [0, 1, 0])
         #expect(try reader.readJointIndices(accessorIndex: 2) == [SIMD4<UInt16>(0, 1, 0, 0)])
     }
+
+    @Test func gltfDataURIDecodesValidAndRejectsInvalidURIs() throws {
+        let payload = Data([0x01, 0x02, 0x03, 0x04])
+        let b64 = payload.base64EncodedString()
+
+        let withMime = try GLTFDataURI.decode("data:image/png;base64,\(b64)")
+        #expect(withMime.data == payload)
+        #expect(withMime.mimeType == "image/png")
+
+        let withoutMime = try GLTFDataURI.decode("data:;base64,\(b64)")
+        #expect(withoutMime.data == payload)
+        #expect(withoutMime.mimeType == nil)
+
+        let bareComma = try GLTFDataURI.decode("data:,\(b64)")
+        #expect(bareComma.data == payload)
+        #expect(bareComma.mimeType == nil)
+
+        #expect(throws: GLTFBufferError.invalidDataURI) {
+            _ = try GLTFDataURI.decode("https://example.com/model.bin")
+        }
+        #expect(throws: GLTFBufferError.invalidDataURI) {
+            _ = try GLTFDataURI.decode("data:image/png;base64")
+        }
+        #expect(throws: GLTFBufferError.invalidDataURI) {
+            _ = try GLTFDataURI.decode("data:image/png;base64,!!!not-base64!!!")
+        }
+    }
 }

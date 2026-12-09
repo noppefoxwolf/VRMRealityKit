@@ -77,6 +77,14 @@ public struct VRMConfiguration {
     }
 }
 
+private struct VRMMeshNodeBuildSpec: Sendable {
+    let nodeIndex: Int
+    let meshIndex: Int
+    let skinIndex: Int?
+    let splitHeadNodes: Set<Int>?
+    let invertWinding: Bool
+}
+
 public extension Entity {
     /// Loads a `.vrm` file (VRM 0.x or VRM 1.0) from a local file URL into a RealityKit `Entity`
     /// configured with `VRMComponent`, `VRMExpressionComponent`, `VRMLookAtComponent`,
@@ -176,31 +184,26 @@ public extension Entity {
         let nodeGraph = pipeline.nodeGraph
         let greenChannels = predecodedTextures.greenChannels
 
+        let meshSpecs = Self.collectMeshBuildSpecs(
+            document: document,
+            nodeGraph: nodeGraph,
+            headDescendantNodes: headDescendantNodes,
+            activeSceneNodes: activeSceneNodes
+        )
+
         let preparedMeshes: [Int: VRMPreparedMesh] = try await Task.detached(priority: .userInitiated) {
             var prepared: [Int: VRMPreparedMesh] = [:]
-            for (nodeIdx, gltfNode) in document.gltf.nodes.enumerated() {
+            for spec in meshSpecs {
                 try Task.checkCancellation()
-                if let activeSceneNodes, !activeSceneNodes.contains(nodeIdx) {
-                    continue
-                }
-                guard let meshIdx = gltfNode.mesh, meshIdx >= 0, meshIdx < document.gltf.meshes.count else {
-                    continue
-                }
-                let effectiveFirstPerson = document.firstPerson.effectiveType(for: nodeIdx)
-                let splitHeadNodes: Set<Int>? = (effectiveFirstPerson == .auto && gltfNode.skin != nil && !headDescendantNodes.isEmpty)
-                    ? headDescendantNodes
-                    : nil
-                let nodeDet = nodeGraph.modelMatrices[nodeIdx].decomposedTransform().scale
-                let invertWinding = (gltfNode.skin == nil) && (nodeDet.x * nodeDet.y * nodeDet.z < 0)
-                prepared[nodeIdx] = try VRMMeshBuilder.prepareMesh(
-                    meshIndex: meshIdx,
-                    skinIndex: gltfNode.skin,
+                prepared[spec.nodeIndex] = try VRMMeshBuilder.prepareMesh(
+                    meshIndex: spec.meshIndex,
+                    skinIndex: spec.skinIndex,
                     document: document,
                     nodeGraph: nodeGraph,
                     materialMeta: materialMeta,
                     greenChannels: greenChannels,
-                    firstPersonHeadNodes: splitHeadNodes,
-                    invertWinding: invertWinding
+                    firstPersonHeadNodes: spec.splitHeadNodes,
+                    invertWinding: spec.invertWinding
                 )
             }
             return prepared
@@ -254,29 +257,24 @@ public extension Entity {
         let headDescendantNodes = Self.computeHeadDescendantNodes(document: document, nodeGraph: pipeline.nodeGraph)
         let activeSceneNodes = Self.computeActiveSceneNodes(document: document)
 
+        let meshSpecs = Self.collectMeshBuildSpecs(
+            document: document,
+            nodeGraph: pipeline.nodeGraph,
+            headDescendantNodes: headDescendantNodes,
+            activeSceneNodes: activeSceneNodes
+        )
+
         var builtMeshesByNode: [Int: VRMBuiltMesh] = [:]
-        for (nodeIdx, gltfNode) in document.gltf.nodes.enumerated() {
-            if let activeSceneNodes, !activeSceneNodes.contains(nodeIdx) {
-                continue
-            }
-            guard let meshIdx = gltfNode.mesh, meshIdx >= 0, meshIdx < document.gltf.meshes.count else {
-                continue
-            }
-            let effectiveFirstPerson = document.firstPerson.effectiveType(for: nodeIdx)
-            let splitHeadNodes: Set<Int>? = (effectiveFirstPerson == .auto && gltfNode.skin != nil && !headDescendantNodes.isEmpty)
-                ? headDescendantNodes
-                : nil
-            let nodeDet = pipeline.nodeGraph.modelMatrices[nodeIdx].decomposedTransform().scale
-            let invertWinding = (gltfNode.skin == nil) && (nodeDet.x * nodeDet.y * nodeDet.z < 0)
-            builtMeshesByNode[nodeIdx] = try VRMMeshBuilder.buildMesh(
-                meshIndex: meshIdx,
-                skinIndex: gltfNode.skin,
+        for spec in meshSpecs {
+            builtMeshesByNode[spec.nodeIndex] = try VRMMeshBuilder.buildMesh(
+                meshIndex: spec.meshIndex,
+                skinIndex: spec.skinIndex,
                 document: document,
                 nodeGraph: pipeline.nodeGraph,
                 builtMaterials: builtMaterials,
                 textures: textureCache,
-                firstPersonHeadNodes: splitHeadNodes,
-                invertWinding: invertWinding
+                firstPersonHeadNodes: spec.splitHeadNodes,
+                invertWinding: spec.invertWinding
             )
         }
 
@@ -290,6 +288,37 @@ public extension Entity {
             activeSceneNodes: activeSceneNodes,
             builtMeshesByNode: builtMeshesByNode
         )
+    }
+
+    private nonisolated static func collectMeshBuildSpecs(
+        document: VRMDocument,
+        nodeGraph: VRMNodeGraph,
+        headDescendantNodes: Set<Int>,
+        activeSceneNodes: Set<Int>?
+    ) -> [VRMMeshNodeBuildSpec] {
+        var specs: [VRMMeshNodeBuildSpec] = []
+        for (nodeIdx, gltfNode) in document.gltf.nodes.enumerated() {
+            if let activeSceneNodes, !activeSceneNodes.contains(nodeIdx) {
+                continue
+            }
+            guard let meshIdx = gltfNode.mesh, meshIdx >= 0, meshIdx < document.gltf.meshes.count else {
+                continue
+            }
+            let effectiveFirstPerson = document.firstPerson.effectiveType(for: nodeIdx)
+            let splitHeadNodes: Set<Int>? = (effectiveFirstPerson == .auto && gltfNode.skin != nil && !headDescendantNodes.isEmpty)
+                ? headDescendantNodes
+                : nil
+            let nodeDet = nodeGraph.modelMatrices[nodeIdx].decomposedTransform().scale
+            let invertWinding = (gltfNode.skin == nil) && (nodeDet.x * nodeDet.y * nodeDet.z < 0)
+            specs.append(VRMMeshNodeBuildSpec(
+                nodeIndex: nodeIdx,
+                meshIndex: meshIdx,
+                skinIndex: gltfNode.skin,
+                splitHeadNodes: splitHeadNodes,
+                invertWinding: invertWinding
+            ))
+        }
+        return specs
     }
 
     private nonisolated static func computeHeadDescendantNodes(
@@ -403,83 +432,27 @@ public extension Entity {
                     baseMaterials: bucket.materials
                 ))
 
-                if let skelID = built.skeletonID, let skel = built.skeleton {
-                    modelEntity.components.set(SkeletalPosesComponent(poses: [SkeletalPose(id: skelID, from: skel)]))
-                    skinnedBindings.append(VRMSkinnedMeshBinding(
-                        nodeIndex: nodeIdx,
-                        role: role,
-                        bucketIndex: bucketIndex,
-                        entity: modelEntity,
-                        skeletonID: skelID,
-                        jointNodeIndices: built.jointNodeIndices,
-                        jointParentIndices: built.jointParentIndices,
-                        jointNames: jointNames
-                    ))
-                }
-
-                if !built.morphTargetNames.isEmpty {
-                    let mapping = BlendShapeWeightsMapping(meshResource: bucket.meshResource)
-                    var comp = BlendShapeWeightsComponent(weightsMapping: mapping)
-                    if !comp.weightSet.isEmpty {
-                        let weightSetMappings = VRMMorphMeshBinding.makeWeightSetMappings(
-                            nodeIndex: nodeIdx,
-                            morphTargetNames: built.morphTargetNames,
-                            defaultWeights: initialMorphWeights,
-                            component: comp
-                        )
-                        if !initialMorphWeights.isEmpty {
-                            for setIdx in comp.weightSet.indices {
-                                let slots = weightSetMappings[setIdx]
-                                var wVals = comp.weightSet[setIdx].weights
-                                let count = min(wVals.count, slots.count)
-                                for wIdx in 0..<count {
-                                    wVals[wIdx] = slots[wIdx].defaultWeight
-                                }
-                                comp.weightSet[setIdx].weights = wVals
-                            }
-                        }
-                        modelEntity.components.set(comp)
-                        morphBindings.append(VRMMorphMeshBinding(
-                            nodeIndex: nodeIdx,
-                            role: role,
-                            bucketIndex: bucketIndex,
-                            entity: modelEntity,
-                            morphTargetNames: built.morphTargetNames,
-                            defaultWeights: initialMorphWeights,
-                            weightSetMappings: weightSetMappings
-                        ))
-                    }
-                }
-
-                if configuration.isOutlineEnabled,
-                   let outlineMesh = bucket.outlineMeshResource,
-                   !bucket.outlineMaterials.isEmpty {
-                    let outlineEntity = ModelEntity(mesh: outlineMesh, materials: bucket.outlineMaterials)
-                    outlineEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")\(suffix)_outline"
-                    outlineEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: outlineRole, bucketIndex: bucketIndex))
-                    if isTransparent {
-                        outlineEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(bucket.key.renderOrderOffset)))
-                    }
-                    outlineEntity.components.set(DynamicLightShadowComponent(castsShadow: false))
-                    outlineEntity.components.set(GroundingShadowComponent(castsShadow: false))
-                    if isSkinned && configuration.skinnedMeshBoundsMargin > 0 {
-                        outlineEntity.model?.boundsMargin = configuration.skinnedMeshBoundsMargin
-                    }
+                func attachSkinnedAndMorphComponents(
+                    to targetEntity: ModelEntity,
+                    meshResource: MeshResource,
+                    role targetRole: VRMRenderMeshTagComponent.Role
+                ) {
                     if let skelID = built.skeletonID, let skel = built.skeleton {
-                        outlineEntity.components.set(SkeletalPosesComponent(poses: [SkeletalPose(id: skelID, from: skel)]))
+                        targetEntity.components.set(SkeletalPosesComponent(poses: [SkeletalPose(id: skelID, from: skel)]))
                         skinnedBindings.append(VRMSkinnedMeshBinding(
                             nodeIndex: nodeIdx,
-                            role: outlineRole,
+                            role: targetRole,
                             bucketIndex: bucketIndex,
-                            entity: outlineEntity,
+                            entity: targetEntity,
                             skeletonID: skelID,
                             jointNodeIndices: built.jointNodeIndices,
                             jointParentIndices: built.jointParentIndices,
                             jointNames: jointNames
                         ))
                     }
+
                     if !built.morphTargetNames.isEmpty {
-                        let mapping = BlendShapeWeightsMapping(meshResource: outlineMesh)
+                        let mapping = BlendShapeWeightsMapping(meshResource: meshResource)
                         var comp = BlendShapeWeightsComponent(weightsMapping: mapping)
                         if !comp.weightSet.isEmpty {
                             let weightSetMappings = VRMMorphMeshBinding.makeWeightSetMappings(
@@ -499,18 +472,37 @@ public extension Entity {
                                     comp.weightSet[setIdx].weights = wVals
                                 }
                             }
-                            outlineEntity.components.set(comp)
+                            targetEntity.components.set(comp)
                             morphBindings.append(VRMMorphMeshBinding(
                                 nodeIndex: nodeIdx,
-                                role: outlineRole,
+                                role: targetRole,
                                 bucketIndex: bucketIndex,
-                                entity: outlineEntity,
+                                entity: targetEntity,
                                 morphTargetNames: built.morphTargetNames,
                                 defaultWeights: initialMorphWeights,
                                 weightSetMappings: weightSetMappings
                             ))
                         }
                     }
+                }
+
+                attachSkinnedAndMorphComponents(to: modelEntity, meshResource: bucket.meshResource, role: role)
+
+                if configuration.isOutlineEnabled,
+                   let outlineMesh = bucket.outlineMeshResource,
+                   !bucket.outlineMaterials.isEmpty {
+                    let outlineEntity = ModelEntity(mesh: outlineMesh, materials: bucket.outlineMaterials)
+                    outlineEntity.name = "\(gltfNode.name ?? "mesh_\(nodeIdx)")\(suffix)_outline"
+                    outlineEntity.components.set(VRMRenderMeshTagComponent(nodeIndex: nodeIdx, role: outlineRole, bucketIndex: bucketIndex))
+                    if isTransparent {
+                        outlineEntity.components.set(ModelSortGroupComponent(group: sortGroup, order: Int32(bucket.key.renderOrderOffset)))
+                    }
+                    outlineEntity.components.set(DynamicLightShadowComponent(castsShadow: false))
+                    outlineEntity.components.set(GroundingShadowComponent(castsShadow: false))
+                    if isSkinned && configuration.skinnedMeshBoundsMargin > 0 {
+                        outlineEntity.model?.boundsMargin = configuration.skinnedMeshBoundsMargin
+                    }
+                    attachSkinnedAndMorphComponents(to: outlineEntity, meshResource: outlineMesh, role: outlineRole)
                     materialBindings.append(VRMMaterialSlotBinding(
                         nodeIndex: nodeIdx,
                         role: outlineRole,

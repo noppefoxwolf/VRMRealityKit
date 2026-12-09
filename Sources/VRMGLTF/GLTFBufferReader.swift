@@ -13,6 +13,39 @@ public enum GLTFBufferError: Error, Equatable, Sendable {
     case missingImageSource(Int)
 }
 
+/// Parses base64-encoded `data:` URIs used by embedded glTF 2.0 buffers and images.
+public enum GLTFDataURI {
+    public struct Parsed: Sendable, Equatable {
+        public let data: Data
+        public let mimeType: String?
+
+        public init(data: Data, mimeType: String?) {
+            self.data = data
+            self.mimeType = mimeType
+        }
+    }
+
+    public static func decode(_ uri: String) throws(GLTFBufferError) -> Parsed {
+        guard uri.hasPrefix("data:"),
+              let commaIndex = uri.firstIndex(of: ",")
+        else {
+            throw .invalidDataURI
+        }
+        let header = uri[uri.index(uri.startIndex, offsetBy: 5)..<commaIndex]
+        let rawMime = header.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first
+        let mime: String? = if let rawMime, !rawMime.isEmpty, rawMime != "base64" {
+            String(rawMime)
+        } else {
+            nil
+        }
+        let payload = String(uri[uri.index(after: commaIndex)...])
+        guard let decoded = Data(base64Encoded: payload, options: .ignoreUnknownCharacters) else {
+            throw .invalidDataURI
+        }
+        return Parsed(data: decoded, mimeType: mime)
+    }
+}
+
 /// Safe, bounds-checked reader for glTF 2.0 binary buffers, accessors (including interleaved
 /// `byteStride`, normalized integer types, and sparse accessors), and embedded images.
 public struct GLTFBufferReader: Sendable {
@@ -159,16 +192,8 @@ public struct GLTFBufferReader: Sendable {
             return (viewData, image.mimeType)
         }
         if let uri = image.uri, uri.hasPrefix("data:") {
-            guard let commaIndex = uri.firstIndex(of: ",") else {
-                throw .invalidDataURI
-            }
-            let header = String(uri[uri.index(uri.startIndex, offsetBy: 5)..<commaIndex])
-            let payload = String(uri[uri.index(after: commaIndex)...])
-            let mime = header.split(separator: ";").first.map(String.init)
-            guard let decoded = Data(base64Encoded: payload, options: .ignoreUnknownCharacters) else {
-                throw .invalidDataURI
-            }
-            return (decoded, mime ?? image.mimeType)
+            let parsed = try GLTFDataURI.decode(uri)
+            return (parsed.data, parsed.mimeType ?? image.mimeType)
         }
         throw .missingImageSource(imageIndex)
     }
@@ -197,14 +222,7 @@ public struct GLTFBufferReader: Sendable {
             guard uri.hasPrefix("data:") else {
                 throw .missingBinaryBuffer
             }
-            guard let commaIndex = uri.firstIndex(of: ",") else {
-                throw .invalidDataURI
-            }
-            let payload = String(uri[uri.index(after: commaIndex)...])
-            guard let decoded = Data(base64Encoded: payload, options: .ignoreUnknownCharacters) else {
-                throw .invalidDataURI
-            }
-            return decoded
+            return try GLTFDataURI.decode(uri).data
         }
         guard let bin = binaryChunk else {
             throw .missingBinaryBuffer
