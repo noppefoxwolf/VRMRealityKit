@@ -160,4 +160,98 @@ struct GLTFDocumentTests {
         #expect(acc.sparse?.indices.componentType == .unsignedShort)
         #expect(acc.sparse?.values.byteOffset == 4)
     }
+
+    @Test func decodesGLTFDefaultsWhenOptionalFieldsOmitted() throws {
+        // Mirrors UniGLTFTests (MaterialTest / NodeTest / SkinTestEmptyName / PrimitiveTest)
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "scenes": [{ "nodes": [0] }],
+          "nodes": [
+            {
+              "name": "",
+              "matrix": [1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  1, 2, 3, 1],
+              "mesh": 0,
+              "skin": 0
+            }
+          ],
+          "meshes": [
+            {
+              "primitives": [
+                {
+                  "attributes": { "POSITION": 0 }
+                }
+              ]
+            }
+          ],
+          "skins": [
+            {
+              "name": "",
+              "joints": [0]
+            }
+          ],
+          "materials": [
+            {
+              "name": "DefaultMat"
+            }
+          ]
+        }
+        """
+
+        let doc = try GLTFDocument.decode(from: Data(json.utf8))
+        #expect(doc.scene == nil)
+        #expect(doc.nodes[0].name == "")
+        #expect(doc.nodes[0].matrix?.count == 16)
+        #expect(doc.meshes[0].primitives[0].mode == .triangles)
+        #expect(doc.meshes[0].primitives[0].targets.isEmpty)
+        #expect(doc.skins[0].name == "")
+        #expect(doc.skins[0].skeleton == nil)
+        #expect(doc.skins[0].inverseBindMatrices == nil)
+        #expect(doc.materials[0].alphaMode == .opaque)
+        #expect(doc.materials[0].alphaCutoff == 0.5)
+        #expect(doc.materials[0].doubleSided == false)
+    }
+
+    @Test func roundTripsTextureTransformAndEmissiveStrength() throws {
+        // Mirrors UniGLTF MaterialTests (TextureTransformTest / MaterialEmissiveStrengthTest)
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "materials": [
+            {
+              "name": "TransformMat",
+              "emissiveFactor": [0.2, 0.4, 0.6],
+              "pbrMetallicRoughness": {
+                "baseColorTexture": {
+                  "index": 0,
+                  "extensions": {
+                    "KHR_texture_transform": {
+                      "offset": [0.5, 0.25],
+                      "rotation": 1.57,
+                      "scale": [2.0, 3.0],
+                      "texCoord": 1
+                    }
+                  }
+                }
+              },
+              "extensions": {
+                "KHR_materials_emissive_strength": { "emissiveStrength": 4.0 }
+              }
+            }
+          ]
+        }
+        """
+
+        let original = try GLTFDocument.decode(from: Data(json.utf8))
+        let encoded = try JSONEncoder().encode(original)
+        let roundTripped = try GLTFDocument.decode(from: encoded)
+        let mat = try #require(roundTripped.materials.first)
+        #expect(mat.emissiveFactor == [0.2, 0.4, 0.6])
+        #expect(mat.emissiveStrength == 4.0)
+        let tf = try #require(mat.pbrMetallicRoughness?.baseColorTexture?.textureTransform)
+        #expect(tf.offset == [0.5, 0.25])
+        #expect(tf.rotation == 1.57)
+        #expect(tf.scale == [2.0, 3.0])
+        #expect(tf.texCoord == 1)
+    }
 }
