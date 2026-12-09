@@ -132,4 +132,34 @@ struct GLBParserTests {
             _ = try GLBParser.parse(out)
         }
     }
+
+    @Test func rejectsTruncatedBinaryChunkPayload() {
+        let valid = GLBTestBuilder.makeGLB(json: "{}", bin: Data([1, 2, 3, 4, 5, 6, 7, 8]))
+        // Cut off in the middle of the BIN chunk payload (keep header + JSON + BIN header + 2 bytes)
+        let truncated = valid.prefix(valid.count - 6)
+        do {
+            _ = try GLBParser.parse(Data(truncated))
+            Issue.record("Expected GLBError for truncated BIN chunk")
+        } catch let error as GLBError {
+            #expect(error == .lengthMismatch(declared: UInt32(valid.count), actual: truncated.count)
+                || error == .truncatedChunkPayload(offset: valid.count - 16, declaredLength: 8, remaining: 2))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+    }
+
+    @Test func rejectsHeaderOnlyGLBWithoutChunks() {
+        var out = Data()
+        func appendLE(_ v: UInt32) {
+            var le = v.littleEndian
+            Swift.withUnsafeBytes(of: &le) { out.append(contentsOf: $0) }
+        }
+        appendLE(0x46546C67)
+        appendLE(2)
+        appendLE(12)
+
+        #expect(throws: GLBError.missingJSONChunk) {
+            _ = try GLBParser.parse(out)
+        }
+    }
 }

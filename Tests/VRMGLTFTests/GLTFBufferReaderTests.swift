@@ -233,4 +233,86 @@ struct GLTFBufferReaderTests {
             _ = try GLTFDataURI.decode("data:image/png;base64,!!!not-base64!!!")
         }
     }
+
+    @Test func readsCombinedBufferViewAndAccessorByteOffsetsAndNormalizedUVs() throws {
+        // 4 bytes padding (bufferView.byteOffset=4) + 2 bytes padding (accessor.byteOffset=2)
+        // followed by 2 normalized UInt16 VEC2 UVs at stride 6 (4 bytes data + 2 bytes pad)
+        var bin = Data(repeating: 0xAA, count: 6)
+        func appendUInt16LE(_ v: UInt16) {
+            var le = v.littleEndian
+            Swift.withUnsafeBytes(of: &le) { bin.append(contentsOf: $0) }
+        }
+        appendUInt16LE(0)
+        appendUInt16LE(65535)
+        bin.append(contentsOf: [0xBB, 0xCC])
+        appendUInt16LE(32768)
+        appendUInt16LE(16384)
+        bin.append(contentsOf: [0xDD, 0xEE])
+
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": \(bin.count) }],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 4, "byteLength": \(bin.count - 4), "byteStride": 6 }
+          ],
+          "accessors": [
+            { "bufferView": 0, "byteOffset": 2, "componentType": 5123, "normalized": true, "count": 2, "type": "VEC2" }
+          ]
+        }
+        """
+
+        let doc = try GLTFDocument.decode(from: Data(json.utf8))
+        let reader = GLTFBufferReader(document: doc, binaryChunk: bin)
+        let uvs = try reader.readVec2(accessorIndex: 0)
+        #expect(uvs.count == 2)
+        #expect(abs(uvs[0].x - 0.0) < 1e-5)
+        #expect(abs(uvs[0].y - 1.0) < 1e-5)
+        #expect(abs(uvs[1].x - (32768.0 / 65535.0)) < 1e-4)
+        #expect(abs(uvs[1].y - (16384.0 / 65535.0)) < 1e-4)
+    }
+
+    @Test func readsNormalizedColor0Vec3AndMat4InverseBindMatrix() throws {
+        var bin = Data()
+        // Accessor 0: VEC3 UNSIGNED_BYTE normalized color [255, 128, 0]
+        bin.append(contentsOf: [255, 128, 0, 0]) // padded to 4 bytes
+        // Accessor 1: MAT4 identity
+        let identity: [Float] = [
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            0, 0, 0, 1,
+        ]
+        for f in identity {
+            var bits = f.bitPattern.littleEndian
+            Swift.withUnsafeBytes(of: &bits) { bin.append(contentsOf: $0) }
+        }
+
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": \(bin.count) }],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 4 },
+            { "buffer": 0, "byteOffset": 4, "byteLength": 64 }
+          ],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5121, "normalized": true, "count": 1, "type": "VEC3" },
+            { "bufferView": 1, "componentType": 5126, "count": 1, "type": "MAT4" }
+          ]
+        }
+        """
+
+        let doc = try GLTFDocument.decode(from: Data(json.utf8))
+        let reader = GLTFBufferReader(document: doc, binaryChunk: bin)
+        let colors = try reader.readColor0(accessorIndex: 0)
+        #expect(colors.count == 1)
+        #expect(abs(colors[0].x - 1.0) < 1e-5)
+        #expect(abs(colors[0].y - (128.0 / 255.0)) < 1e-4)
+        #expect(abs(colors[0].z - 0.0) < 1e-5)
+        #expect(colors[0].w == 1.0)
+
+        let matrices = try reader.readMat4(accessorIndex: 1)
+        #expect(matrices == [identity])
+    }
 }
