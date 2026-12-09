@@ -238,27 +238,7 @@ public enum VRMALoader {
         let reader = GLTFBufferReader(document: gltf, binaryChunk: glb.binaryChunk)
 
         // Build source rest node graph to normalize source rest rotations and compute model-space hips height
-        var restTransforms: [VRMTransform] = []
-        restTransforms.reserveCapacity(gltf.nodes.count)
-        var parents = [Int?](repeating: nil, count: gltf.nodes.count)
-        var children = [[Int]](repeating: [], count: gltf.nodes.count)
-        for (idx, node) in gltf.nodes.enumerated() {
-            let transform: VRMTransform
-            if let mat = node.matrix, mat.count == 16 {
-                transform = VRMMatrix4x4(columnMajor: mat).decomposedTransform()
-            } else {
-                let t = node.translation.flatMap { $0.count >= 3 ? SIMD3<Float>($0[0], $0[1], $0[2]) : nil } ?? .zero
-                let r = node.rotation.map { VRMQuaternion(array: $0).normalized } ?? .identity
-                let s = node.scale.flatMap { $0.count >= 3 ? SIMD3<Float>($0[0], $0[1], $0[2]) : nil } ?? SIMD3<Float>(1, 1, 1)
-                transform = VRMTransform(translation: t, rotation: r, scale: s)
-            }
-            restTransforms.append(transform)
-            for c in node.children where c >= 0 && c < gltf.nodes.count {
-                parents[c] = idx
-                children[idx].append(c)
-            }
-        }
-        let restGraph = VRMNodeGraph(restTransforms: restTransforms, parents: parents, children: children)
+        let restGraph = VRMNodeGraph(gltf: gltf)
 
         // Reverse lookup tables (ignoring spec-forbidden leftEye/rightEye and look* presets)
         var nodeToBone: [Int: VRMHumanoidBone] = [:]

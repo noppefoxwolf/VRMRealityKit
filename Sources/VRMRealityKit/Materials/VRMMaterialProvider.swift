@@ -82,7 +82,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                 lightingModel: .unlit
             )
 
-            let baseTint = Self.colorFromSIMD4(mtoon.baseColorFactor)
+            let baseTint = VRMMaterialHelpers.colorFromSIMD4(mtoon.baseColorFactor)
             if let baseTex = textures.texture(at: mtoon.baseColorTextureIndex, semantic: .color) {
                 material.baseColor = CustomMaterial.BaseColor(tint: baseTint, texture: .init(baseTex))
             } else {
@@ -97,7 +97,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             }
 
             // Emissive: keep emissiveColor in [0, 1]; HDR emissiveStrength is passed via control texture
-            let emissiveColor = Self.colorFromSIMD3(mtoon.emissiveFactor)
+            let emissiveColor = VRMMaterialHelpers.colorFromSIMD3(mtoon.emissiveFactor)
             if let emissiveTex = textures.texture(at: mtoon.emissiveTextureIndex, semantic: .color) {
                 material.emissiveColor = CustomMaterial.EmissiveColor(color: emissiveColor, texture: .init(emissiveTex))
             } else {
@@ -105,7 +105,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             }
 
             // Shade color: shadeColorFactor * shadeMultiplyTexture (undefined texture samples as white per spec)
-            if let shadeTex = VRMMaterialRuntimeUpdater.resolveTintedOrSolidTexture(
+            if let shadeTex = VRMMaterialHelpers.resolveTintedOrSolidTexture(
                 at: mtoon.shadeMultiplyTextureIndex,
                 factor: mtoon.shadeColorFactor,
                 textures: textures,
@@ -128,7 +128,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             let hasRimColor = mtoon.parametricRimColorFactor.x > 0 || mtoon.parametricRimColorFactor.y > 0 || mtoon.parametricRimColorFactor.z > 0
             let rimTex: TextureResource?
             if mtoon.rimMultiplyTextureIndex != nil || hasRimColor {
-                rimTex = VRMMaterialRuntimeUpdater.resolveTintedOrSolidTexture(
+                rimTex = VRMMaterialHelpers.resolveTintedOrSolidTexture(
                     at: mtoon.rimMultiplyTextureIndex,
                     factor: mtoon.parametricRimColorFactor,
                     textures: textures,
@@ -162,7 +162,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             material.metallic = CustomMaterial.Metallic(scale: mtoon.parametricRimLiftFactor)
             material.clearcoat = CustomMaterial.Clearcoat(scale: mtoon.uvAnimationScrollYSpeedFactor)
             material.clearcoatRoughness = CustomMaterial.ClearcoatRoughness(scale: mtoon.uvAnimationRotationSpeedFactor)
-            VRMMaterialRuntimeUpdater.applyMToonControl(for: mtoon, to: &material)
+            VRMMaterialHelpers.applyMToonControl(for: mtoon, to: &material)
 
             material.faceCulling = mtoon.doubleSided ? .none : .back
             if mtoon.alphaMode == .blend {
@@ -199,7 +199,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
                 if mtoon.alphaMode == .blend {
                     outline.blending = .transparent(opacity: .init(floatLiteral: mtoon.baseColorFactor.w))
                 }
-                VRMMaterialRuntimeUpdater.applyMToonControl(for: mtoon, to: &outline)
+                VRMMaterialHelpers.applyMToonControl(for: mtoon, to: &outline)
                 outline.writesDepth = (mtoon.alphaMode != .blend) || mtoon.transparentWithZWrite
                 outlineMaterial = outline
             }
@@ -210,7 +210,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
 
         // Fallback (visionOS or `.standardOnly`): PhysicallyBasedMaterial
         var fallback = PhysicallyBasedMaterial()
-        let tint = Self.colorFromSIMD4(mtoon.baseColorFactor)
+        let tint = VRMMaterialHelpers.colorFromSIMD4(mtoon.baseColorFactor)
         if let baseTex = textures.texture(at: mtoon.baseColorTextureIndex, semantic: .color) {
             fallback.baseColor = PhysicallyBasedMaterial.BaseColor(tint: tint, texture: .init(baseTex))
         } else {
@@ -234,18 +234,17 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
 
     private func buildUnlit(_ std: VRMStandardMaterial, textures: VRMTextureCache) -> UnlitMaterial {
         var mat = UnlitMaterial()
-        let tint = Self.colorFromSIMD4(std.baseColorFactor)
+        let tint = VRMMaterialHelpers.colorFromSIMD4(std.baseColorFactor)
         if let tex = textures.materialTexture(at: std.baseColorTextureIndex, semantic: .color) {
             mat.color = UnlitMaterial.BaseColor(tint: tint, texture: tex)
         } else {
             mat.color = UnlitMaterial.BaseColor(tint: tint)
         }
         if std.textureScale != SIMD2<Float>(1, 1) || std.textureOffset != .zero || std.textureRotation != 0 {
-            let rkOffset = SIMD2<Float>(std.textureOffset.x, 1.0 - std.textureOffset.y - std.textureScale.y)
-            mat.textureCoordinateTransform = MaterialParameterTypes.TextureCoordinateTransform(
-                offset: rkOffset,
+            mat.textureCoordinateTransform = VRMMaterialHelpers.makeTextureCoordinateTransform(
+                offset: std.textureOffset,
                 scale: std.textureScale,
-                rotation: -std.textureRotation
+                rotation: std.textureRotation
             )
         }
         mat.faceCulling = std.doubleSided ? .none : .back
@@ -260,7 +259,7 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
 
     private func buildPBR(_ std: VRMStandardMaterial, textures: VRMTextureCache) -> PhysicallyBasedMaterial {
         var mat = PhysicallyBasedMaterial()
-        let tint = Self.colorFromSIMD4(std.baseColorFactor)
+        let tint = VRMMaterialHelpers.colorFromSIMD4(std.baseColorFactor)
         if let tex = textures.materialTexture(at: std.baseColorTextureIndex, semantic: .color) {
             mat.baseColor = PhysicallyBasedMaterial.BaseColor(tint: tint, texture: tex)
         } else {
@@ -283,15 +282,14 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             mat.ambientOcclusion = PhysicallyBasedMaterial.AmbientOcclusion(texture: occlusionTex)
         }
         if std.textureScale != SIMD2<Float>(1, 1) || std.textureOffset != .zero || std.textureRotation != 0 {
-            let rkOffset = SIMD2<Float>(std.textureOffset.x, 1.0 - std.textureOffset.y - std.textureScale.y)
-            mat.textureCoordinateTransform = MaterialParameterTypes.TextureCoordinateTransform(
-                offset: rkOffset,
+            mat.textureCoordinateTransform = VRMMaterialHelpers.makeTextureCoordinateTransform(
+                offset: std.textureOffset,
                 scale: std.textureScale,
-                rotation: -std.textureRotation
+                rotation: std.textureRotation
             )
         }
         if std.emissiveFactor.x > 0 || std.emissiveFactor.y > 0 || std.emissiveFactor.z > 0 {
-            let emissiveColor = Self.colorFromSIMD3(std.emissiveFactor)
+            let emissiveColor = VRMMaterialHelpers.colorFromSIMD3(std.emissiveFactor)
             if let emissiveTex = textures.texture(at: std.emissiveTextureIndex, semantic: .color) {
                 mat.emissiveColor = PhysicallyBasedMaterial.EmissiveColor(color: emissiveColor, texture: .init(emissiveTex))
             } else {
@@ -306,22 +304,6 @@ public final class VRMDefaultMaterialProvider: VRMMaterialProvider {
             mat.opacityThreshold = std.alphaCutoff
         }
         return mat
-    }
-
-    static func colorFromSIMD3(_ v: SIMD3<Float>, alpha: Float = 1.0) -> PhysicallyBasedMaterial.Color {
-        colorFromSIMD4(SIMD4<Float>(v.x, v.y, v.z, alpha))
-    }
-
-    static func colorFromSIMD4(_ v: SIMD4<Float>) -> PhysicallyBasedMaterial.Color {
-        let r = CGFloat(VRMColorSpace.linearToSRGB(v.x))
-        let g = CGFloat(VRMColorSpace.linearToSRGB(v.y))
-        let b = CGFloat(VRMColorSpace.linearToSRGB(v.z))
-        let a = CGFloat(min(max(v.w, 0.0), 1.0))
-        #if canImport(UIKit)
-        return .init(red: r, green: g, blue: b, alpha: a)
-        #elseif canImport(AppKit)
-        return .init(srgbRed: r, green: g, blue: b, alpha: a)
-        #endif
     }
 }
 #endif

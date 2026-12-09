@@ -197,6 +197,12 @@ public struct GLTFTextureInfo: Sendable, Equatable, Codable {
         try? extensions?["KHR_texture_transform"]?.decode(GLTFTextureTransform.self)
     }
 
+    public init(index: Int, texCoord: Int = 0, extensions: [String: GLTFJSONValue]? = nil) {
+        self.index = index
+        self.texCoord = texCoord
+        self.extensions = extensions
+    }
+
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         index = try c.decode(Int.self, forKey: .index)

@@ -34,9 +34,9 @@ public struct VRMNodeGraph: Sendable {
         updateWorldTransforms()
     }
 
-    /// Builds a `VRMNodeGraph` from a normalized `VRMDocument` (applying VRM 0.x coordinate conversion if needed).
-    public init(document: VRMDocument) {
-        let nodes = document.gltf.nodes
+    /// Builds a `VRMNodeGraph` from a raw `GLTFDocument`, optionally converting VRM 0.x (-Z forward) transforms to VRM 1.0 (+Z forward).
+    public init(gltf: GLTFDocument, convertVRM0: Bool = false) {
+        let nodes = gltf.nodes
         var rest: [VRMTransform] = []
         rest.reserveCapacity(nodes.count)
         var parents = [Int?](repeating: nil, count: nodes.count)
@@ -52,7 +52,7 @@ public struct VRMNodeGraph: Sendable {
                 let s = node.scale.flatMap { $0.count >= 3 ? SIMD3<Float>($0[0], $0[1], $0[2]) : nil } ?? SIMD3<Float>(1, 1, 1)
                 transform = VRMTransform(translation: t, rotation: r, scale: s)
             }
-            if document.requiresVRM0CoordinateConversion {
+            if convertVRM0 {
                 transform = VRMCoordinateConverter.convertVRM0TransformToVRM1(transform)
             }
             rest.append(transform)
@@ -64,6 +64,11 @@ public struct VRMNodeGraph: Sendable {
         }
 
         self.init(restTransforms: rest, parents: parents, children: children)
+    }
+
+    /// Builds a `VRMNodeGraph` from a normalized `VRMDocument` (applying VRM 0.x coordinate conversion if needed).
+    public init(document: VRMDocument) {
+        self.init(gltf: document.gltf, convertVRM0: document.requiresVRM0CoordinateConversion)
     }
 
     public mutating func resetToRestPose() {

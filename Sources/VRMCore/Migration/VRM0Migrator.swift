@@ -111,28 +111,7 @@ enum VRM0Migrator {
            fpBone != headIdx,
            fpBone >= 0, fpBone < gltf.nodes.count,
            headIdx >= 0, headIdx < gltf.nodes.count {
-            var restTransforms: [VRMTransform] = []
-            restTransforms.reserveCapacity(gltf.nodes.count)
-            var parents = [Int?](repeating: nil, count: gltf.nodes.count)
-            var children = [[Int]](repeating: [], count: gltf.nodes.count)
-            for (idx, node) in gltf.nodes.enumerated() {
-                var transform: VRMTransform
-                if let mat = node.matrix, mat.count == 16 {
-                    transform = VRMMatrix4x4(columnMajor: mat).decomposedTransform()
-                } else {
-                    let t = node.translation.flatMap { $0.count >= 3 ? SIMD3<Float>($0[0], $0[1], $0[2]) : nil } ?? .zero
-                    let r = node.rotation.map { VRMQuaternion(array: $0).normalized } ?? .identity
-                    let sc = node.scale.flatMap { $0.count >= 3 ? SIMD3<Float>($0[0], $0[1], $0[2]) : nil } ?? SIMD3<Float>(1, 1, 1)
-                    transform = VRMTransform(translation: t, rotation: r, scale: sc)
-                }
-                transform = VRMCoordinateConverter.convertVRM0TransformToVRM1(transform)
-                restTransforms.append(transform)
-                for c in node.children where c >= 0 && c < gltf.nodes.count {
-                    parents[c] = idx
-                    children[idx].append(c)
-                }
-            }
-            let restGraph = VRMNodeGraph(restTransforms: restTransforms, parents: parents, children: children)
+            let restGraph = VRMNodeGraph(gltf: gltf, convertVRM0: true)
             let fpPos = restGraph.modelMatrices[fpBone].transformPoint(.zero)
             let localDelta = restGraph.modelMatrices[headIdx].inverse.transformPoint(fpPos)
             lookAtOffset1 += localDelta

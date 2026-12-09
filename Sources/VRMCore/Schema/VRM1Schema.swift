@@ -45,6 +45,10 @@ public struct VRM1HumanBone: Sendable, Equatable, Codable {
 public struct VRM1FirstPerson: Sendable, Equatable, Codable {
     public let meshAnnotations: [VRM1MeshAnnotation]
 
+    public init(meshAnnotations: [VRM1MeshAnnotation] = []) {
+        self.meshAnnotations = meshAnnotations
+    }
+
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         meshAnnotations = try c.decodeIfPresent([VRM1MeshAnnotation].self, forKey: .meshAnnotations) ?? []
@@ -111,6 +115,18 @@ public struct VRM1SpringBoneExtension: Sendable, Equatable, Codable {
     public let colliderGroups: [VRM1SpringBoneColliderGroup]
     public let springs: [VRM1SpringBoneSpring]
 
+    public init(
+        specVersion: String = "1.0",
+        colliders: [VRM1SpringBoneCollider] = [],
+        colliderGroups: [VRM1SpringBoneColliderGroup] = [],
+        springs: [VRM1SpringBoneSpring] = []
+    ) {
+        self.specVersion = specVersion
+        self.colliders = colliders
+        self.colliderGroups = colliderGroups
+        self.springs = springs
+    }
+
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         specVersion = try c.decode(String.self, forKey: .specVersion)
@@ -166,6 +182,11 @@ public struct VRM1SpringBoneColliderGroup: Sendable, Equatable, Codable {
     public let name: String?
     public let colliders: [Int]
 
+    public init(name: String? = nil, colliders: [Int] = []) {
+        self.name = name
+        self.colliders = colliders
+    }
+
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name)
@@ -178,6 +199,18 @@ public struct VRM1SpringBoneSpring: Sendable, Equatable, Codable {
     public let joints: [VRM1SpringBoneJoint]
     public let colliderGroups: [Int]
     public let center: Int?
+
+    public init(
+        name: String? = nil,
+        joints: [VRM1SpringBoneJoint] = [],
+        colliderGroups: [Int] = [],
+        center: Int? = nil
+    ) {
+        self.name = name
+        self.joints = joints
+        self.colliderGroups = colliderGroups
+        self.center = center
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
