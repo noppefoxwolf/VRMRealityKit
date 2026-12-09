@@ -365,4 +365,90 @@ struct VRMMigrationTests {
         #expect(eyeline.renderQueueOffsetNumber == -1)
         #expect(eyelash.renderQueueOffsetNumber == 0)
     }
+
+    @Test func migratesVRM0UnlitCutoutTransparentAndZWriteMaterials() throws {
+        // Mirrors UniVRM10 MigrationTests.MigrateMaterials / UnlitTransparentZWrite migration
+        let json = """
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [
+            { "name": "hips" }, { "name": "spine" }, { "name": "head" },
+            { "name": "lUpperLeg" }, { "name": "lLowerLeg" }, { "name": "lFoot" },
+            { "name": "rUpperLeg" }, { "name": "rLowerLeg" }, { "name": "rFoot" },
+            { "name": "lUpperArm" }, { "name": "lLowerArm" }, { "name": "lHand" },
+            { "name": "rUpperArm" }, { "name": "rLowerArm" }, { "name": "rHand" }
+          ],
+          "materials": [
+            { "name": "CutoutMat", "pbrMetallicRoughness": { "baseColorFactor": [1, 1, 1, 1] } },
+            { "name": "TransMat", "pbrMetallicRoughness": { "baseColorFactor": [1, 1, 1, 0.5] } },
+            { "name": "ZWriteMat", "pbrMetallicRoughness": { "baseColorFactor": [1, 1, 1, 0.8] } }
+          ],
+          "extensionsUsed": ["VRM"],
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "meta": {
+                "title": "UnlitTest",
+                "author": "Tester",
+                "allowedUserName": "OnlyAuthor",
+                "violentUssageName": "Disallow",
+                "sexualUssageName": "Disallow",
+                "commercialUssageName": "Disallow",
+                "licenseName": "Redistribution_Prohibited"
+              },
+              "humanoid": {
+                "humanBones": [
+                  { "bone": "hips", "node": 0 }, { "bone": "spine", "node": 1 }, { "bone": "head", "node": 2 },
+                  { "bone": "leftUpperLeg", "node": 3 }, { "bone": "leftLowerLeg", "node": 4 }, { "bone": "leftFoot", "node": 5 },
+                  { "bone": "rightUpperLeg", "node": 6 }, { "bone": "rightLowerLeg", "node": 7 }, { "bone": "rightFoot", "node": 8 },
+                  { "bone": "leftUpperArm", "node": 9 }, { "bone": "leftLowerArm", "node": 10 }, { "bone": "leftHand", "node": 11 },
+                  { "bone": "rightUpperArm", "node": 12 }, { "bone": "rightLowerArm", "node": 13 }, { "bone": "rightHand", "node": 14 }
+                ]
+              },
+              "materialProperties": [
+                {
+                  "name": "CutoutMat",
+                  "shader": "VRM/UnlitCutout",
+                  "renderQueue": 2450,
+                  "floatProperties": { "_Cutoff": 0.4 },
+                  "vectorProperties": { "_Color": [1, 1, 1, 1] }
+                },
+                {
+                  "name": "TransMat",
+                  "shader": "VRM/UnlitTransparent",
+                  "renderQueue": 3000,
+                  "vectorProperties": { "_Color": [1, 1, 1, 0.5] }
+                },
+                {
+                  "name": "ZWriteMat",
+                  "shader": "VRM/UnlitTransparentZWrite",
+                  "renderQueue": 2501,
+                  "vectorProperties": { "_Color": [1, 1, 1, 0.8] }
+                }
+              ]
+            }
+          }
+        }
+        """
+
+        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        #expect(doc.meta.allowRedistribution == false)
+        #expect(doc.meta.allowExcessivelyViolentUsage == false)
+        #expect(doc.meta.allowExcessivelySexualUsage == false)
+
+        guard doc.materials.count == 3,
+              case .unlit(let cutout) = doc.materials[0],
+              case .unlit(let trans) = doc.materials[1],
+              case .mtoon(let zwrite) = doc.materials[2]
+        else {
+            Issue.record("Expected 2 unlit materials and 1 transparentWithZWrite mtoon material")
+            return
+        }
+
+        #expect(cutout.alphaMode == .mask)
+        #expect(abs(cutout.alphaCutoff - 0.4) < 1e-5)
+        #expect(trans.alphaMode == .blend)
+        #expect(zwrite.alphaMode == .blend)
+        #expect(zwrite.transparentWithZWrite == true)
+    }
 }

@@ -96,4 +96,48 @@ struct VRMExpressionRuntimeTests {
         #expect(result.materialColorOverrides[0].weight == 0.5)
         #expect(result.textureTransformOverrides[0]?.offset.x == 0.25)
     }
+
+    @Test func expressionRuntimeHandlesDuplicatedMaterialColorAndUVBindings() {
+        // Mirrors UniVRM10 ExpressionTests (DuplicatedMaterialColorBindings / DuplicatedMaterialUVBindings)
+        let expressions: [VRMExpressionKey: VRMExpression] = [
+            .preset(.aa): VRMExpression(
+                materialColorBinds: [
+                    VRMMaterialColorBind(material: 0, type: .color, targetValue: SIMD4<Float>(1, 0, 0, 1)),
+                    VRMMaterialColorBind(material: 0, type: .color, targetValue: SIMD4<Float>(0, 1, 0, 1)),
+                ],
+                textureTransformBinds: [
+                    VRMTextureTransformBind(material: 0, scale: SIMD2<Float>(1, 1), offset: SIMD2<Float>(0.2, 0.0)),
+                    VRMTextureTransformBind(material: 0, scale: SIMD2<Float>(1, 1), offset: SIMD2<Float>(0.1, 0.0)),
+                ]
+            )
+        ]
+
+        var runtime = VRMExpressionRuntime(expressions: expressions)
+        runtime.setWeight(1.0, for: .preset(.aa))
+        let result = runtime.evaluate()
+
+        #expect(result.materialColorOverrides.count == 2)
+        #expect(abs((result.textureTransformOverrides[0]?.offset.x ?? 0) - 0.3) < 1e-5)
+    }
+
+    @Test func expressionRuntimeAppliesIsBinaryThresholdToTextureTransformBinds() {
+        // Mirrors UniVRM10 ExpressionTests.TestIsBinaryUV
+        let expressions: [VRMExpressionKey: VRMExpression] = [
+            .preset(.lookLeft): VRMExpression(
+                textureTransformBinds: [
+                    VRMTextureTransformBind(material: 0, scale: SIMD2<Float>(1, 1), offset: SIMD2<Float>(0.33, 0.0))
+                ],
+                isBinary: true
+            )
+        ]
+
+        var runtime = VRMExpressionRuntime(expressions: expressions)
+        runtime.setWeight(0.5, for: .preset(.lookLeft)) // <= 0.5 -> quantized to 0
+        let below = runtime.evaluate()
+        #expect(below.textureTransformOverrides[0] == nil)
+
+        runtime.setWeight(0.51, for: .preset(.lookLeft)) // > 0.5 -> quantized to 1
+        let above = runtime.evaluate()
+        #expect(abs((above.textureTransformOverrides[0]?.offset.x ?? 0) - 0.33) < 1e-5)
+    }
 }
