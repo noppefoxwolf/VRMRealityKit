@@ -40,27 +40,23 @@
       "package-product-members": [
         {
           "package": "..",
-          "product-name": "VRMCore",
+          "product-name": "VRIK",
           "build-phase": { "build-phase": "frameworks" },
-        },
-        {
-          "package": "..",
-          "product-name": "VRMCore_SwiftUI",
-          "build-phase": { "build-phase": "frameworks" },
-        },
-        {
-          "package": "..",
-          "product-name": "VRMRealityKit",
-          "build-phase": { "build-phase": "frameworks" },
-        },
-        {
+        }, {
           "package": "..",
           "product-name": "VRIKCore",
           "build-phase": { "build-phase": "frameworks" },
-        },
-        {
+        }, {
           "package": "..",
-          "product-name": "VRIK",
+          "product-name": "VRMCore",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
+          "product-name": "VRMCore_SwiftUI",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "..",
+          "product-name": "VRMRealityKit",
           "build-phase": { "build-phase": "frameworks" },
         },
       ],
@@ -84,4 +80,8 @@
       },
     },
   ],
+  "build-settings": {
+    "ALWAYS_SEARCH_USER_PATHS": "NO",
+    "ONLY_ACTIVE_ARCH[config=Debug]": "YES",
+  },
 }
