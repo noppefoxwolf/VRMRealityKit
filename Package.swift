@@ -95,5 +95,9 @@ let package = Package(
             name: "VRIKCoreTests",
             dependencies: ["VRIKCore"]
         ),
+        .testTarget(
+            name: "VRMRealityKitTests",
+            dependencies: ["VRMRealityKit", "VRMCore", "VRMGLTF"]
+        ),
     ]
 )

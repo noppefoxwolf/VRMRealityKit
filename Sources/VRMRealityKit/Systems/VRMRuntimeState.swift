@@ -235,12 +235,14 @@ final class VRMRuntimeState {
         // 5. SpringBone configuration, dynamic colliders, and reset requests
         if let springBone = entity.components[VRMSpringBoneComponent.self] {
             pipeline.springBone.configuration = springBone.configuration
-            pipeline.springBone.clearExternalColliders()
-            for collider in springBone.externalColliders.values {
-                pipeline.springBone.setExternalCollider(collider)
-            }
-            for collider in sceneExternalColliders {
-                pipeline.springBone.setExternalCollider(collider)
+            if !pipeline.springBone.externalColliders.isEmpty || !springBone.externalColliders.isEmpty || !sceneExternalColliders.isEmpty {
+                pipeline.springBone.clearExternalColliders()
+                for collider in springBone.externalColliders.values {
+                    pipeline.springBone.setExternalCollider(collider)
+                }
+                for collider in sceneExternalColliders {
+                    pipeline.springBone.setExternalCollider(collider)
+                }
             }
             if springBone.resetCount != lastSpringBoneResetCount {
                 lastSpringBoneResetCount = springBone.resetCount
@@ -378,21 +380,43 @@ final class VRMRuntimeState {
         )
     }
 
+    private static func rkTransformsApproximatelyEqual(_ a: Transform, _ b: Transform) -> Bool {
+        let eps: Float = 1e-6
+        let dt = a.translation - b.translation
+        if simd_dot(dt, dt) > eps * eps { return false }
+        let ds = a.scale - b.scale
+        if simd_dot(ds, ds) > eps * eps { return false }
+        let av = a.rotation.vector
+        let bv = b.rotation.vector
+        let sign: Float = simd_dot(av, bv) < 0 ? -1.0 : 1.0
+        let dq = av - bv * sign
+        return simd_dot(dq, dq) <= eps * eps
+    }
+
     private func syncSkinnedPoses() {
         for binding in skinnedBindings {
             if var comp = binding.entity.components[SkeletalPosesComponent.self],
                var defaultPose = comp.poses.default {
+                var changed = false
                 for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
                     let transform = jointPoseTransform(for: binding, jointIndex: jIdx, nodeIndex: nodeIdx)
                     let name = binding.jointNames[jIdx]
+                    let targetIdx: Int?
                     if jIdx < defaultPose.jointNames.count, defaultPose.jointNames[jIdx] == name {
-                        defaultPose.jointTransforms[jIdx] = transform
-                    } else if let idx = defaultPose.jointNames.firstIndex(of: name) {
+                        targetIdx = jIdx
+                    } else {
+                        targetIdx = defaultPose.jointNames.firstIndex(of: name)
+                    }
+                    if let idx = targetIdx,
+                       !Self.rkTransformsApproximatelyEqual(defaultPose.jointTransforms[idx], transform) {
                         defaultPose.jointTransforms[idx] = transform
+                        changed = true
                     }
                 }
-                comp.poses.default = defaultPose
-                binding.entity.components.set(comp)
+                if changed {
+                    comp.poses.default = defaultPose
+                    binding.entity.components.set(comp)
+                }
             } else {
                 var pairs: [(String, Transform)] = []
                 pairs.reserveCapacity(binding.jointNodeIndices.count)

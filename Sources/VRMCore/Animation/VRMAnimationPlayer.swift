@@ -96,18 +96,18 @@ public struct VRMAnimationPlayer: Sendable {
             : 1.0
 
         // 1. Humanoid normalized rotations
-        var allBones = Set(clip.humanoidRotationTracks.keys)
-        if let prev = previousClip {
+        if let prev = previousClip, blendWeight < 1.0 {
+            var allBones = Set(clip.humanoidRotationTracks.keys)
             allBones.formUnion(prev.humanoidRotationTracks.keys)
-        }
-        for bone in allBones {
-            let currRot = clip.humanoidRotationTracks[bone]?.sample(at: currentTime) ?? .identity
-            if let prev = previousClip, blendWeight < 1.0 {
+            for bone in allBones {
+                let currRot = clip.humanoidRotationTracks[bone]?.sample(at: currentTime) ?? .identity
                 let prevRot = prev.humanoidRotationTracks[bone]?.sample(at: previousTime) ?? .identity
                 let blended = VRMQuaternion.slerp(prevRot, currRot, t: blendWeight)
                 pipeline.normalizedRig.setNormalizedRotation(blended, for: bone)
-            } else {
-                pipeline.normalizedRig.setNormalizedRotation(currRot, for: bone)
+            }
+        } else {
+            for (bone, track) in clip.humanoidRotationTracks {
+                pipeline.normalizedRig.setNormalizedRotation(track.sample(at: currentTime), for: bone)
             }
         }
 
@@ -139,17 +139,18 @@ public struct VRMAnimationPlayer: Sendable {
         }
 
         // 3. Expressions (encoded in translation.x per VRMC_vrm_animation-1.0, fading out tracks absent from new clip)
-        var allExpressions = Set(clip.expressionTracks.keys)
         if let prev = previousClip, blendWeight < 1.0 {
+            var allExpressions = Set(clip.expressionTracks.keys)
             allExpressions.formUnion(prev.expressionTracks.keys)
-        }
-        for exprKey in allExpressions {
-            let currWeight = clip.expressionTracks[exprKey].map { min(max($0.sample(at: currentTime).x, 0), 1) } ?? 0
-            if let prev = previousClip, blendWeight < 1.0 {
+            for exprKey in allExpressions {
+                let currWeight = clip.expressionTracks[exprKey].map { min(max($0.sample(at: currentTime).x, 0), 1) } ?? 0
                 let prevWeight = prev.expressionTracks[exprKey].map { min(max($0.sample(at: previousTime).x, 0), 1) } ?? 0
                 let blended = prevWeight + (currWeight - prevWeight) * blendWeight
                 pipeline.expressions.setWeight(blended, for: exprKey)
-            } else {
+            }
+        } else {
+            for (exprKey, track) in clip.expressionTracks {
+                let currWeight = min(max(track.sample(at: currentTime).x, 0), 1)
                 pipeline.expressions.setWeight(currWeight, for: exprKey)
             }
         }

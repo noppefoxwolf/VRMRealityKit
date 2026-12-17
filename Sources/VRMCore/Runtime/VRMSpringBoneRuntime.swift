@@ -49,11 +49,21 @@ public struct VRMSpringBoneRuntime: Sendable {
         var joints: [JointState]
     }
 
+    private enum WorldColliderShape: Sendable {
+        case none
+        case sphere(center: SIMD3<Float>, radius: Float)
+        case capsule(p0: SIMD3<Float>, p1: SIMD3<Float>, radius: Float)
+        case plane(origin: SIMD3<Float>, normal: SIMD3<Float>)
+        case sphereInside(center: SIMD3<Float>, radius: Float)
+        case capsuleInside(p0: SIMD3<Float>, p1: SIMD3<Float>, radius: Float)
+    }
+
     public private(set) var springBone: VRMSpringBone
     public var configuration: VRMSpringBoneConfiguration
     /// Dynamic world-space colliders applied to all springs at runtime (e.g., VR hands).
     public private(set) var externalColliders: [String: VRMExternalSpringBoneCollider] = [:]
     private var chains: [SpringChainState] = []
+    private var worldColliderCache: [WorldColliderShape] = []
 
     public mutating func setExternalCollider(_ collider: VRMExternalSpringBoneCollider) {
         externalColliders[collider.id] = collider
@@ -64,7 +74,7 @@ public struct VRMSpringBoneRuntime: Sendable {
     }
 
     public mutating func clearExternalColliders() {
-        externalColliders.removeAll()
+        externalColliders.removeAll(keepingCapacity: true)
     }
 
     public init(
@@ -123,10 +133,65 @@ public struct VRMSpringBoneRuntime: Sendable {
         }
     }
 
+    private mutating func updateWorldColliderCache(graph: VRMNodeGraph) {
+        let count = springBone.colliders.count
+        if worldColliderCache.count != count {
+            worldColliderCache = [WorldColliderShape](repeating: .none, count: count)
+        }
+        for i in 0..<count {
+            let collider = springBone.colliders[i]
+            guard collider.node >= 0, collider.node < graph.nodeCount else {
+                worldColliderCache[i] = .none
+                continue
+            }
+            let colMatrix = graph.worldMatrices[collider.node]
+            let colScale = Self.maxWorldScale(of: colMatrix)
+            switch collider.shape {
+            case .sphere(let offset, let radius):
+                worldColliderCache[i] = .sphere(center: colMatrix.transformPoint(offset), radius: radius * colScale)
+            case .capsule(let offset, let radius, let capsuleTail):
+                worldColliderCache[i] = .capsule(
+                    p0: colMatrix.transformPoint(offset),
+                    p1: colMatrix.transformPoint(capsuleTail),
+                    radius: radius * colScale
+                )
+            case .plane(let offset, let normal):
+                worldColliderCache[i] = .plane(
+                    origin: colMatrix.transformPoint(offset),
+                    normal: colMatrix.transformNormal(normal)
+                )
+            case .sphereInside(let offset, let radius):
+                worldColliderCache[i] = .sphereInside(center: colMatrix.transformPoint(offset), radius: radius * colScale)
+            case .capsuleInside(let offset, let radius, let capsuleTail):
+                worldColliderCache[i] = .capsuleInside(
+                    p0: colMatrix.transformPoint(offset),
+                    p1: colMatrix.transformPoint(capsuleTail),
+                    radius: radius * colScale
+                )
+            }
+        }
+    }
+
     private mutating func stepSimulation(dt: Float, graph: inout VRMNodeGraph) {
+        updateWorldColliderCache(graph: graph)
+        let hasExternalColliders = !externalColliders.isEmpty
+
         for chainIdx in chains.indices {
             let centerNode = chains[chainIdx].centerNode
             let colliderIndices = chains[chainIdx].colliderIndices
+            let centerMatrix: VRMMatrix4x4?
+            let centerInverse: VRMMatrix4x4?
+            if let c = centerNode, c >= 0, c < graph.nodeCount {
+                let m = graph.worldMatrices[c]
+                centerMatrix = m
+                centerInverse = m.inverse
+            } else {
+                centerMatrix = nil
+                centerInverse = nil
+            }
+
+            let sIndex = chains[chainIdx].springIndex
+            let sName = chains[chainIdx].springName
 
             for jIdx in chains[chainIdx].joints.indices {
                 let state = chains[chainIdx].joints[jIdx]
@@ -139,15 +204,16 @@ public struct VRMSpringBoneRuntime: Sendable {
                 let worldBoneLength = max(state.localBoneLength * jointScale, 1e-4)
                 let worldHitRadius = state.joint.hitRadius * jointScale
 
-                let currentTailWorld = toWorld(state.currentTail, centerNode: centerNode, graph: graph)
-                let prevTailWorld = toWorld(state.prevTail, centerNode: centerNode, graph: graph)
+                let currentTailWorld = centerMatrix?.transformPoint(state.currentTail) ?? state.currentTail
+                let prevTailWorld = centerMatrix?.transformPoint(state.prevTail) ?? state.prevTail
 
                 // 1. Verlet inertia
                 let drag = min(max(state.joint.dragForce, 0), 1)
                 let inertia = (currentTailWorld - prevTailWorld) * (1.0 - drag)
 
                 // 2. Stiffness restoration toward initial rest pose (scaled by jointScale)
-                let restDirWorld = (parentWorldRot * state.initialLocalRotation).act(state.boneAxis)
+                let worldRestRot = (parentWorldRot * state.initialLocalRotation).normalized
+                let restDirWorld = worldRestRot.act(state.boneAxis)
                 let stiffness = restDirWorld * (state.joint.stiffness * jointScale * dt)
 
                 // 3. Gravity + external wind force (scaled by jointScale for scaled avatars)
@@ -159,47 +225,104 @@ public struct VRMSpringBoneRuntime: Sendable {
                 var nextTail = currentTailWorld + inertia + stiffness + external
                 nextTail = headWorld + vrmNormalize(nextTail - headWorld, fallback: restDirWorld) * worldBoneLength
 
-                // 5. Resolve sphere, capsule, plane, and inside collisions
+                // 5. Resolve sphere, capsule, plane, and inside collisions using pre-transformed world colliders
                 for colIdx in colliderIndices {
-                    guard colIdx >= 0, colIdx < springBone.colliders.count else { continue }
-                    let collider = springBone.colliders[colIdx]
-                    guard collider.node >= 0, collider.node < graph.nodeCount else { continue }
-                    nextTail = resolveCollisionShape(
+                    guard colIdx >= 0, colIdx < worldColliderCache.count else { continue }
+                    nextTail = resolveWorldCollisionShape(
                         tail: nextTail,
                         head: headWorld,
                         boneLength: worldBoneLength,
                         hitRadius: worldHitRadius,
-                        shape: collider.shape,
-                        colliderMatrix: graph.worldMatrices[collider.node]
+                        shape: worldColliderCache[colIdx]
                     )
                 }
-                let sIndex = chains[chainIdx].springIndex
-                let sName = chains[chainIdx].springName
-                for extCol in externalColliders.values where extCol.applies(toSpringIndex: sIndex, name: sName) {
-                    nextTail = resolveCollisionShape(
-                        tail: nextTail,
-                        head: headWorld,
-                        boneLength: worldBoneLength,
-                        hitRadius: worldHitRadius,
-                        shape: extCol.shape,
-                        colliderMatrix: .identity
-                    )
+                if hasExternalColliders {
+                    for extCol in externalColliders.values where extCol.applies(toSpringIndex: sIndex, name: sName) {
+                        nextTail = resolveCollisionShape(
+                            tail: nextTail,
+                            head: headWorld,
+                            boneLength: worldBoneLength,
+                            hitRadius: worldHitRadius,
+                            shape: extCol.shape,
+                            colliderMatrix: .identity
+                        )
+                    }
                 }
 
-                // 6. Store updated Verlet history (in center or world space using exact affine inverse)
-                chains[chainIdx].joints[jIdx].prevTail = toCenterSpace(currentTailWorld, centerNode: centerNode, graph: graph)
-                chains[chainIdx].joints[jIdx].currentTail = toCenterSpace(nextTail, centerNode: centerNode, graph: graph)
+                // 6. Store updated Verlet history (in center or world space using cached affine inverse)
+                chains[chainIdx].joints[jIdx].prevTail = centerInverse?.transformPoint(currentTailWorld) ?? currentTailWorld
+                chains[chainIdx].joints[jIdx].currentTail = centerInverse?.transformPoint(nextTail) ?? nextTail
 
                 // 7. Compute joint rotation aligning rest boneAxis with (nextTail - headWorld)
-                let worldRestRot = (parentWorldRot * state.initialLocalRotation).normalized
-                let fromDir = worldRestRot.act(state.boneAxis)
-                let toDir = vrmNormalize(nextTail - headWorld, fallback: fromDir)
-                let deltaWorldRot = VRMQuaternion(from: fromDir, to: toDir)
+                let toDir = vrmNormalize(nextTail - headWorld, fallback: restDirWorld)
+                let deltaWorldRot = VRMQuaternion(from: restDirWorld, to: toDir)
                 let newLocalRot = (parentWorldRot.inverse * deltaWorldRot * worldRestRot).normalized
 
                 graph.localTransforms[nodeIdx].rotation = newLocalRot
                 graph.updateWorldTransforms(from: nodeIdx)
             }
+        }
+    }
+
+    private func resolveWorldCollisionShape(
+        tail: SIMD3<Float>,
+        head: SIMD3<Float>,
+        boneLength: Float,
+        hitRadius: Float,
+        shape: WorldColliderShape
+    ) -> SIMD3<Float> {
+        switch shape {
+        case .none:
+            return tail
+        case .sphere(let center, let radius):
+            let minDist = radius + hitRadius
+            let diff = tail - center
+            let distSq = vrmLengthSquared(diff)
+            if distSq < minDist * minDist {
+                let dir = vrmNormalize(diff, fallback: SIMD3<Float>(0, 1, 0))
+                let pushed = center + dir * minDist
+                return head + vrmNormalize(pushed - head, fallback: dir) * boneLength
+            }
+            return tail
+        case .capsule(let p0, let p1, let radius):
+            let closest = closestPointOnSegment(point: tail, a: p0, b: p1)
+            let minDist = radius + hitRadius
+            let diff = tail - closest
+            let distSq = vrmLengthSquared(diff)
+            if distSq < minDist * minDist {
+                let dir = vrmNormalize(diff, fallback: SIMD3<Float>(0, 1, 0))
+                let pushed = closest + dir * minDist
+                return head + vrmNormalize(pushed - head, fallback: dir) * boneLength
+            }
+            return tail
+        case .plane(let origin, let worldNormal):
+            let dist = vrmDot(tail - origin, worldNormal) - hitRadius
+            if dist < 0 {
+                let pushed = tail - worldNormal * dist
+                return head + vrmNormalize(pushed - head, fallback: worldNormal) * boneLength
+            }
+            return tail
+        case .sphereInside(let center, let radius):
+            let maxDist = max(radius - hitRadius, 0)
+            let diff = tail - center
+            let distSq = vrmLengthSquared(diff)
+            if distSq > maxDist * maxDist {
+                let dir = vrmNormalize(diff, fallback: SIMD3<Float>(0, 1, 0))
+                let pulled = center + dir * maxDist
+                return head + vrmNormalize(pulled - head, fallback: dir) * boneLength
+            }
+            return tail
+        case .capsuleInside(let p0, let p1, let radius):
+            let closest = closestPointOnSegment(point: tail, a: p0, b: p1)
+            let maxDist = max(radius - hitRadius, 0)
+            let diff = tail - closest
+            let distSq = vrmLengthSquared(diff)
+            if distSq > maxDist * maxDist {
+                let dir = vrmNormalize(diff, fallback: SIMD3<Float>(0, 1, 0))
+                let pulled = closest + dir * maxDist
+                return head + vrmNormalize(pulled - head, fallback: dir) * boneLength
+            }
+            return tail
         }
     }
 

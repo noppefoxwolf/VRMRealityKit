@@ -72,7 +72,11 @@ enum VRMMaterialHelpers {
     }
 
     #if !os(visionOS) && canImport(Metal)
-    static func makeMToonControlTexture(
+    static let mtoonControlTextureWidth = 7
+
+    /// Encodes MToon 1.0 runtime control parameters into a 7x1 RGBA8 pixel buffer
+    /// (RGB channels used per pixel, A=255 to avoid premultiplied-alpha corruption).
+    static func encodeMToonControlBytes(
         direction: SIMD3<Float>,
         color: SIMD3<Float>,
         uvScale: SIMD2<Float>,
@@ -82,7 +86,7 @@ enum VRMMaterialHelpers {
         normalScale: Float = 1.0,
         emissiveStrength: Float = 1.0,
         rimLightingMix: Float = 1.0
-    ) -> TextureResource? {
+    ) -> [UInt8] {
         let len = simd_length(direction)
         let dir = len > 1e-5 ? (direction / len) : VRMLightingComponent.defaultLightDirection
         func toByte(_ v: Float) -> UInt8 {
@@ -97,39 +101,56 @@ enum VRMMaterialHelpers {
         let (syHi, syLo) = toU16(uvScale.y * 0.25)
         let (oxHi, oxLo) = toU16(uvOffset.x * 0.25 + 0.5)
         let (oyHi, oyLo) = toU16(uvOffset.y * 0.25 + 0.5)
-        let scalars: [UInt8] = [
-            toByte(dir.x * 0.5 + 0.5),
-            toByte(dir.y * 0.5 + 0.5),
-            toByte(dir.z * 0.5 + 0.5),
-            toByte(color.x * 0.5),
-            toByte(color.y * 0.5),
-            toByte(color.z * 0.5),
-            sxHi, sxLo,
-            syHi, syLo,
-            oxHi, oxLo,
-            oyHi, oyLo,
-            toByte(baseAlpha),
-            isOpaque ? 255 : 0,
-            toByte(normalScale * 0.25),
-            toByte(emissiveStrength / 16.0),
-            toByte(rimLightingMix),
-            0,
+
+        // 7x1 RGB-packed layout (A=255):
+        // px0: (Lx, Ly, Lz)
+        // px1: (Cr, Cg, Cb)
+        // px2: (sxHi, sxLo, syHi)
+        // px3: (syLo, oxHi, oxLo)
+        // px4: (oyHi, oyLo, baseAlpha)
+        // px5: (isOpaque, normalScale/4, emissiveStrength/16)
+        // px6: (rimLightingMix, 0, 0)
+        return [
+            toByte(dir.x * 0.5 + 0.5), toByte(dir.y * 0.5 + 0.5), toByte(dir.z * 0.5 + 0.5), 255,
+            toByte(color.x * 0.5), toByte(color.y * 0.5), toByte(color.z * 0.5), 255,
+            sxHi, sxLo, syHi, 255,
+            syLo, oxHi, oxLo, 255,
+            oyHi, oyLo, toByte(baseAlpha), 255,
+            isOpaque ? 255 : 0, toByte(normalScale * 0.25), toByte(emissiveStrength / 16.0), 255,
+            toByte(rimLightingMix), 0, 0, 255,
         ]
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(scalars.count * 4)
-        for v in scalars {
-            bytes.append(v)
-            bytes.append(v)
-            bytes.append(v)
-            bytes.append(255)
-        }
+    }
+
+    static func makeMToonControlTexture(
+        direction: SIMD3<Float>,
+        color: SIMD3<Float>,
+        uvScale: SIMD2<Float>,
+        uvOffset: SIMD2<Float>,
+        baseAlpha: Float,
+        isOpaque: Bool,
+        normalScale: Float = 1.0,
+        emissiveStrength: Float = 1.0,
+        rimLightingMix: Float = 1.0
+    ) -> TextureResource? {
+        let bytes = encodeMToonControlBytes(
+            direction: direction,
+            color: color,
+            uvScale: uvScale,
+            uvOffset: uvOffset,
+            baseAlpha: baseAlpha,
+            isOpaque: isOpaque,
+            normalScale: normalScale,
+            emissiveStrength: emissiveStrength,
+            rimLightingMix: rimLightingMix
+        )
+        let width = mtoonControlTextureWidth
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
               let cgImage = CGImage(
-                  width: scalars.count,
+                  width: width,
                   height: 1,
                   bitsPerComponent: 8,
                   bitsPerPixel: 32,
-                  bytesPerRow: scalars.count * 4,
+                  bytesPerRow: width * 4,
                   space: CGColorSpaceCreateDeviceRGB(),
                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                   provider: provider,

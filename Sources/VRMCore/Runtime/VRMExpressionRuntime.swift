@@ -29,6 +29,14 @@ public struct VRMExpressionEvaluation: Sendable, Equatable {
     public let textureTransformOverrides: [Int: VRMTextureTransformOverride]
     /// Effective LookAt weight multiplier (`[0, 1]`) after `overrideLookAt` expressions are applied.
     public let lookAtMultiplier: Float
+
+    public static let empty = VRMExpressionEvaluation(
+        effectiveWeights: [:],
+        morphWeights: [:],
+        materialColorOverrides: [],
+        textureTransformOverrides: [:],
+        lookAtMultiplier: 1.0
+    )
 }
 
 /// Evaluates VRM 1.0 expressions with `isBinary`, `overrideBlink`, `overrideLookAt`, and `overrideMouth`.
@@ -54,11 +62,14 @@ public struct VRMExpressionRuntime: Sendable {
     }
 
     public mutating func reset() {
-        weights.removeAll()
+        weights.removeAll(keepingCapacity: true)
     }
 
     /// Evaluates all active expressions, applying override rules and accumulating morph/material/UV bindings.
     public func evaluate(additionalLookAtWeights: [VRMExpressionPreset: Float] = [:]) -> VRMExpressionEvaluation {
+        if weights.isEmpty && additionalLookAtWeights.isEmpty {
+            return .empty
+        }
         // 1. Compute raw quantized weights for non-overridden expressions and gather override multipliers
         var blinkMultiplier: Float = 1.0
         var lookAtMultiplier: Float = 1.0
@@ -136,7 +147,10 @@ public struct VRMExpressionRuntime: Sendable {
         var materialColorOverrides: [VRMMaterialColorOverride] = []
         var textureTransformOverrides: [Int: VRMTextureTransformOverride] = [:]
 
-        for (key, weight) in effectiveWeights.sorted(by: { $0.key.name < $1.key.name }) {
+        let orderedEntries: [(key: VRMExpressionKey, value: Float)] = effectiveWeights.count > 1
+            ? effectiveWeights.sorted(by: { $0.key.name < $1.key.name })
+            : Array(effectiveWeights)
+        for (key, weight) in orderedEntries {
             guard let expr = expressions[key] else { continue }
             for bind in expr.morphTargetBinds {
                 let targetKey = VRMMorphTargetKey(node: bind.node, index: bind.index)

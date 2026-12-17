@@ -15,6 +15,7 @@ public struct VRMNodeGraph: Sendable {
     public var modelRootTransform: VRMTransform = .identity
 
     private let topologicalOrder: [Int]
+    private var subtreeStack: [Int] = []
 
     public var nodeCount: Int { restTransforms.count }
 
@@ -101,8 +102,9 @@ public struct VRMNodeGraph: Sendable {
         let rootMatrix = VRMMatrix4x4(transform: modelRootTransform)
         let rootRot = modelRootTransform.rotation.normalized
 
-        var stack: [Int] = [rootNodeIndex]
-        while let idx = stack.popLast() {
+        subtreeStack.removeAll(keepingCapacity: true)
+        subtreeStack.append(rootNodeIndex)
+        while let idx = subtreeStack.popLast() {
             let local = localTransforms[idx]
             let localMat = VRMMatrix4x4(transform: local)
             if let parent = parents[idx] {
@@ -115,7 +117,7 @@ public struct VRMNodeGraph: Sendable {
                 worldRotations[idx] = (rootRot * local.rotation).normalized
             }
             for child in children[idx].reversed() {
-                stack.append(child)
+                subtreeStack.append(child)
             }
         }
     }
