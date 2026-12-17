@@ -9,3 +9,6 @@ DerivedData/
 *.xcodeproj
 !Example/Example.xcodeproj
 !Example/Example.xcodeproj/project.xcproj
+!Example/Example.xcodeproj/xcshareddata
+!Example/Example.xcodeproj/xcshareddata/xcschemes
+!Example/Example.xcodeproj/xcshareddata/xcschemes/Example.xcscheme
