@@ -285,7 +285,7 @@ final class VRMViewerViewModel {
         sceneRoot.addChild(stageEntity)
     }
 
-    private static func makeIKGizmo(name: String, color: UIColor) -> ModelEntity {
+    private static func makeIKGizmo(name: String, color: SimpleMaterial.Color) -> ModelEntity {
         let mesh = MeshResource.generateSphere(radius: 0.028)
         var mat = UnlitMaterial(color: color)
         mat.blending = .transparent(opacity: .init(floatLiteral: 0.85))

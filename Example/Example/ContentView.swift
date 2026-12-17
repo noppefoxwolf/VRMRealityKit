@@ -165,10 +165,19 @@ struct ContentView: View {
                 .padding(.bottom, 8)
             }
             .navigationTitle("VRMRealityKit")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
+            #endif
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                #if os(iOS)
+                let leadingPlacement: ToolbarItemPlacement = .topBarLeading
+                let trailingPlacement: ToolbarItemPlacement = .topBarTrailing
+                #else
+                let leadingPlacement: ToolbarItemPlacement = .navigation
+                let trailingPlacement: ToolbarItemPlacement = .primaryAction
+                #endif
+                ToolbarItem(placement: leadingPlacement) {
                     Menu {
                         Section("Bundled Samples") {
                             ForEach(BundledSample.allCases) { sample in
@@ -192,7 +201,7 @@ struct ContentView: View {
                         Label("Models", systemImage: "person.2.crop.square.stack")
                     }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: trailingPlacement) {
                     Button {
                         showControls = true
                     } label: {
@@ -527,9 +536,16 @@ private struct ControlsSheetView: View {
                 }
             }
             .navigationTitle("VRM Inspector")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                #if os(iOS)
+                let donePlacement: ToolbarItemPlacement = .topBarTrailing
+                #else
+                let donePlacement: ToolbarItemPlacement = .confirmationAction
+                #endif
+                ToolbarItem(placement: donePlacement) {
                     Button("Done") { dismiss() }
                 }
             }

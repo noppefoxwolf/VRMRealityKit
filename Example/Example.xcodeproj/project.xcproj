@@ -1,0 +1,87 @@
+{
+  "default-configuration": "Release",
+  "configurations": [
+    "Debug",
+    "Release",
+  ],
+  "localizations": {
+    "development": "en",
+    "supported": [
+      "Base",
+    ],
+  },
+  "packages": [
+    {
+      "kind": "local",
+      "path": "..",
+    },
+  ],
+  "files": [
+    {
+      "kind": "group",
+      "name": "Products",
+      "children": [
+        { "path": "<PRODUCTS>/Example.app", "id": "37809FBE30D43BE800BBC144", "type": "wrapper.application", "index": false },
+      ],
+    },
+    { "kind": "folder", "path": "Example", "target-membership": [ "Example" ] },
+  ],
+  "targets": [
+    {
+      "name": "Example",
+      "id": "37809FBD30D43BE800BBC144",
+      "product": "Products/Example.app",
+      "product-type": "application",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "..",
+          "product-name": "VRMCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+        {
+          "package": "..",
+          "product-name": "VRMCore_SwiftUI",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+        {
+          "package": "..",
+          "product-name": "VRMRealityKit",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+        {
+          "package": "..",
+          "product-name": "VRIKCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+        {
+          "package": "..",
+          "product-name": "VRIK",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "CODE_SIGN_ENTITLEMENTS": "Example/Example.entitlements",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "1",
+        "ENABLE_APP_SANDBOX": "YES",
+        "ENABLE_USER_SELECTED_FILES": "readonly",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "IPHONEOS_DEPLOYMENT_TARGET": "18.0",
+        "MACOSX_DEPLOYMENT_TARGET": "15.0",
+        "MARKETING_VERSION": "1.0",
+        "PRODUCT_BUNDLE_IDENTIFIER": "dev.noppe.VRMRealityKitExample",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "auto",
+        "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator macosx",
+        "SUPPORTS_MACCATALYST": "NO",
+        "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "NO",
+        "SWIFT_VERSION": "6.0",
+      },
+    },
+  ],
+}

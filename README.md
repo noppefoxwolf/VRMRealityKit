@@ -58,9 +58,9 @@ struct AvatarView: View {
 
 > **重要（RealityKit の System 登録タイミング）**: RealityKit の `System` は `RealityView` が `Scene` を生成する**前**に登録されている必要があります。アプリ起動時（`App.init()`）に `VRMSystem.registerAll()` を 1 回呼び出しておくと、シーンに追加した VRM `Entity` が毎フレーム VRM 1.0 仕様の更新順序（**Humanoid → Expressions → LookAt → NodeConstraints → SpringBone**）に従って自動更新されます。
 
-### サンプルアプリ（`Example.swiftpm`）
+### サンプルアプリ（`Example/Example.xcodeproj`）
 
-リポジトリ内の `Example.swiftpm` を Xcode（または Swift Playgrounds）で開くと、同梱の公式サンプルモデル **Seed-san**（VRM Public License 1.0 / VirtualCast, Inc.）を使って、表情・LookAt・SpringBone・ポーズ・マテリアル切替・任意の `.vrm` ファイル読み込みをすぐに試せます。
+リポジトリ内の `Example/Example.xcodeproj` を Xcode で開くと（macOS / iOS 対応）、同梱の公式サンプルモデル **Seed-san**（VRM Public License 1.0 / VirtualCast, Inc.）を使って、表情・LookAt・SpringBone・ポーズ・マテリアル切替・任意の `.vrm` ファイル読み込みをすぐに試せます。
 
 ### テストの実行
 

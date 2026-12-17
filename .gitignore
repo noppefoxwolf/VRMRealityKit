@@ -7,3 +7,5 @@ DerivedData/
 .swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
 .netrc
 *.xcodeproj
+!Example/Example.xcodeproj
+!Example/Example.xcodeproj/project.xcproj
