@@ -26,6 +26,9 @@ let package = Package(
                 .landscapeRight,
                 .landscapeLeft,
                 .portraitUpsideDown(.when(deviceFamilies: [.pad])),
+            ],
+            capabilities: [
+                .fileAccess(.userSelectedFiles, mode: .readOnly),
             ]
         ),
     ],
