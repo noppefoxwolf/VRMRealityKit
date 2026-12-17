@@ -245,9 +245,17 @@ enum VRMMeshBuilder {
             "vrm_morph_\(idx)"
         }
 
-        for (primIndex, prim) in gltfMesh.primitives.enumerated() {
+        // Merge primitives that share the same material, vertex attribute accessors, and morph targets.
+        let mergedPrimitives = try mergeCompatiblePrimitives(
+            gltfMesh.primitives,
+            materialCount: materialMeta.count,
+            reader: reader
+        )
+
+        for (primIndex, merged) in mergedPrimitives.enumerated() {
             try preparePrimitive(
-                prim,
+                merged.primitive,
+                preInvertIndices: merged.preInvertIndices,
                 primIndex: primIndex,
                 meshIndex: meshIndex,
                 document: document,
@@ -282,8 +290,73 @@ enum VRMMeshBuilder {
 
     // MARK: - Primitive Preparation Helpers
 
+    private struct PrimitiveMergeKey: Hashable {
+        let resolvedMaterialIndex: Int
+        let attributes: [String: Int]
+        let targets: [[String: Int]]
+    }
+
+    private struct MergedPrimitive {
+        let primitive: GLTFPrimitive
+        var preInvertIndices: [UInt32]
+    }
+
+    private static func mergeCompatiblePrimitives(
+        _ primitives: [GLTFPrimitive],
+        materialCount: Int,
+        reader: GLTFBufferReader
+    ) throws -> [MergedPrimitive] {
+        var result: [MergedPrimitive] = []
+        result.reserveCapacity(primitives.count)
+        var keyToGroupIndex: [PrimitiveMergeKey: Int] = [:]
+
+        for prim in primitives {
+            guard prim.mode == .triangles || prim.mode == .triangleStrip || prim.mode == .triangleFan,
+                  let posAccessor = prim.attributes["POSITION"] else {
+                continue
+            }
+
+            let rawIndices: [UInt32]
+            if let idxAccessor = prim.indices {
+                rawIndices = try reader.readIndices(accessorIndex: idxAccessor)
+            } else {
+                let posCount = reader.document.accessors[posAccessor].count
+                rawIndices = (0..<UInt32(posCount)).map { $0 }
+            }
+            let triangulated = VRMGeometryHelpers.triangulate(indices: rawIndices, mode: prim.mode)
+            guard !triangulated.isEmpty else { continue }
+
+            let resolvedMatIdx: Int = (prim.material != nil && prim.material! >= 0 && prim.material! < materialCount)
+                ? prim.material!
+                : -1
+            let key = PrimitiveMergeKey(
+                resolvedMaterialIndex: resolvedMatIdx,
+                attributes: prim.attributes,
+                targets: prim.targets
+            )
+            if let groupIdx = keyToGroupIndex[key] {
+                result[groupIdx].preInvertIndices.append(contentsOf: triangulated)
+            } else {
+                keyToGroupIndex[key] = result.count
+                result.append(MergedPrimitive(primitive: prim, preInvertIndices: triangulated))
+            }
+        }
+        return result
+    }
+
+    private static func compactVertexBuffer<T>(_ values: [T], usedVertices: [Int]?) -> [T] {
+        guard let usedVertices else { return values }
+        var compacted: [T] = []
+        compacted.reserveCapacity(usedVertices.count)
+        for v in usedVertices {
+            compacted.append(values[v])
+        }
+        return compacted
+    }
+
     private static func preparePrimitive(
         _ prim: GLTFPrimitive,
+        preInvertIndices rawPreInvertIndices: [UInt32],
         primIndex: Int,
         meshIndex: Int,
         document: VRMDocument,
@@ -299,26 +372,44 @@ enum VRMMeshBuilder {
         bodyAccum: inout [VRMRenderBucketKey: BucketAccumulator],
         headAccum: inout [VRMRenderBucketKey: BucketAccumulator]
     ) throws {
-        guard prim.mode == .triangles || prim.mode == .triangleStrip || prim.mode == .triangleFan,
-              let posAccessor = prim.attributes["POSITION"] else {
+        guard let posAccessor = prim.attributes["POSITION"],
+              !rawPreInvertIndices.isEmpty else {
             return
         }
 
         let convertVRM0 = document.requiresVRM0CoordinateConversion
-        var positions = try reader.readVec3(accessorIndex: posAccessor)
+        let fullPositions = try reader.readVec3(accessorIndex: posAccessor)
+        let fullVertexCount = fullPositions.count
+
+        // Compact shared vertex buffers so each Part only contains vertices referenced by its indices.
+        var oldToNew = [Int32](repeating: -1, count: fullVertexCount)
+        var usedVertexList: [Int] = []
+        usedVertexList.reserveCapacity(min(fullVertexCount, rawPreInvertIndices.count))
+        var preInvertIndices: [UInt32] = []
+        preInvertIndices.reserveCapacity(rawPreInvertIndices.count)
+        for rawIdx in rawPreInvertIndices {
+            let v = Int(rawIdx)
+            guard v >= 0 && v < fullVertexCount else { continue }
+            var mapped = oldToNew[v]
+            if mapped < 0 {
+                mapped = Int32(usedVertexList.count)
+                oldToNew[v] = mapped
+                usedVertexList.append(v)
+            }
+            preInvertIndices.append(UInt32(mapped))
+        }
+        guard !preInvertIndices.isEmpty else { return }
+
+        let usedVertices: [Int]? = usedVertexList.count < fullVertexCount ? usedVertexList : nil
+        if usedVertices == nil {
+            preInvertIndices = rawPreInvertIndices
+        }
+
+        var positions = compactVertexBuffer(fullPositions, usedVertices: usedVertices)
         if convertVRM0 {
             positions = positions.map { VRMCoordinateConverter.convertVRM0PositionToVRM1($0) }
         }
 
-        let rawIndices: [UInt32]
-        if let idxAccessor = prim.indices {
-            rawIndices = try reader.readIndices(accessorIndex: idxAccessor)
-        } else {
-            rawIndices = (0..<UInt32(positions.count)).map { $0 }
-        }
-
-        let preInvertIndices = VRMGeometryHelpers.triangulate(indices: rawIndices, mode: prim.mode)
-        guard !preInvertIndices.isEmpty else { return }
         var indices = preInvertIndices
         if invertWinding {
             for t in stride(from: 0, to: indices.count - 2, by: 3) {
@@ -330,21 +421,25 @@ enum VRMMeshBuilder {
             for: prim,
             positions: positions,
             preInvertIndices: preInvertIndices,
+            fullVertexCount: fullVertexCount,
+            usedVertices: usedVertices,
             reader: reader,
             convertVRM0: convertVRM0
         )
 
         var uvs: [SIMD2<Float>]?
         if let uvAccessor = prim.attributes["TEXCOORD_0"] {
+            let rawUVs = compactVertexBuffer(try reader.readVec2(accessorIndex: uvAccessor), usedVertices: usedVertices)
             // Convert glTF top-left UV origin to RealityKit bottom-left (USD) UV origin
-            uvs = try reader.readVec2(accessorIndex: uvAccessor).map {
+            uvs = rawUVs.map {
                 SIMD2<Float>($0.x, 1.0 - $0.y)
             }
         }
 
         var uvs1: [SIMD2<Float>]?
         if let uv1Accessor = prim.attributes["TEXCOORD_1"] {
-            uvs1 = try reader.readVec2(accessorIndex: uv1Accessor).map {
+            let rawUVs1 = compactVertexBuffer(try reader.readVec2(accessorIndex: uv1Accessor), usedVertices: usedVertices)
+            uvs1 = rawUVs1.map {
                 SIMD2<Float>($0.x, 1.0 - $0.y)
             }
         }
@@ -355,6 +450,8 @@ enum VRMMeshBuilder {
             normals: normals,
             uvs: uvs,
             indices: indices,
+            fullVertexCount: fullVertexCount,
+            usedVertices: usedVertices,
             reader: reader,
             convertVRM0: convertVRM0
         )
@@ -368,7 +465,13 @@ enum VRMMeshBuilder {
         if let uvs1 {
             part[MeshBuffers.custom("TEXCOORD_1", type: SIMD2<Float>.self)] = MeshBuffer(uvs1)
         }
-        let vertexColorTint = applyVertexColors(to: &part, prim: prim, vertexCount: positions.count, reader: reader)
+        let vertexColorTint = applyVertexColors(
+            to: &part,
+            prim: prim,
+            fullVertexCount: fullVertexCount,
+            usedVertices: usedVertices,
+            reader: reader
+        )
         if let tangentResult {
             part.tangents = MeshBuffers.Tangents(tangentResult.tangents)
             part.bitangents = MeshBuffers.Tangents(tangentResult.bitangents)
@@ -378,7 +481,8 @@ enum VRMMeshBuilder {
         let fpSplitResult = applySkinning(
             to: &part,
             prim: prim,
-            vertexCount: positions.count,
+            fullVertexCount: fullVertexCount,
+            usedVertices: usedVertices,
             indices: indices,
             reader: reader,
             skeletonID: skeletonID,
@@ -390,6 +494,7 @@ enum VRMMeshBuilder {
         try applyMorphTargets(
             to: &part,
             prim: prim,
+            usedVertices: usedVertices,
             morphTargetNames: morphTargetNames,
             reader: reader,
             convertVRM0: convertVRM0
@@ -470,12 +575,15 @@ enum VRMMeshBuilder {
         for prim: GLTFPrimitive,
         positions: [SIMD3<Float>],
         preInvertIndices: [UInt32],
+        fullVertexCount: Int,
+        usedVertices: [Int]?,
         reader: GLTFBufferReader,
         convertVRM0: Bool
     ) -> [SIMD3<Float>] {
         if let normAccessor = prim.attributes["NORMAL"],
-           var rawNormals = try? reader.readVec3(accessorIndex: normAccessor),
-           rawNormals.count == positions.count {
+           let fullNormals = try? reader.readVec3(accessorIndex: normAccessor),
+           fullNormals.count == fullVertexCount {
+            var rawNormals = compactVertexBuffer(fullNormals, usedVertices: usedVertices)
             if convertVRM0 {
                 rawNormals = rawNormals.map { VRMCoordinateConverter.convertVRM0VectorToVRM1($0) }
             }
@@ -503,12 +611,15 @@ enum VRMMeshBuilder {
         normals: [SIMD3<Float>],
         uvs: [SIMD2<Float>]?,
         indices: [UInt32],
+        fullVertexCount: Int,
+        usedVertices: [Int]?,
         reader: GLTFBufferReader,
         convertVRM0: Bool
     ) -> (tangents: [SIMD3<Float>], bitangents: [SIMD3<Float>])? {
         if let tanAcc = prim.attributes["TANGENT"],
-           let rawTangents = try? reader.readVec4(accessorIndex: tanAcc),
-           rawTangents.count == positions.count {
+           let fullTangents = try? reader.readVec4(accessorIndex: tanAcc),
+           fullTangents.count == fullVertexCount {
+            let rawTangents = compactVertexBuffer(fullTangents, usedVertices: usedVertices)
             var tArr: [SIMD3<Float>] = []
             var bArr: [SIMD3<Float>] = []
             tArr.reserveCapacity(positions.count)
@@ -536,15 +647,18 @@ enum VRMMeshBuilder {
     private static func applyVertexColors(
         to part: inout MeshResource.Part,
         prim: GLTFPrimitive,
-        vertexCount: Int,
+        fullVertexCount: Int,
+        usedVertices: [Int]?,
         reader: GLTFBufferReader
     ) -> SIMD4<Float>? {
         guard let colorAcc = prim.attributes["COLOR_0"],
-              let colors = try? reader.readColor0(accessorIndex: colorAcc),
-              colors.count == vertexCount,
-              !colors.isEmpty else {
+              let fullColors = try? reader.readColor0(accessorIndex: colorAcc),
+              fullColors.count == fullVertexCount,
+              !fullColors.isEmpty else {
             return nil
         }
+        let colors = compactVertexBuffer(fullColors, usedVertices: usedVertices)
+        guard !colors.isEmpty else { return nil }
         part[MeshBuffers.custom("COLOR_0", type: SIMD4<Float>.self)] = MeshBuffer(colors)
         let first = colors[0]
         let isUniform = colors.allSatisfy { c in
@@ -563,7 +677,8 @@ enum VRMMeshBuilder {
     private static func applySkinning(
         to part: inout MeshResource.Part,
         prim: GLTFPrimitive,
-        vertexCount: Int,
+        fullVertexCount: Int,
+        usedVertices: [Int]?,
         indices: [UInt32],
         reader: GLTFBufferReader,
         skeletonID: String?,
@@ -574,12 +689,15 @@ enum VRMMeshBuilder {
         guard let skeletonID,
               let jointsAcc = prim.attributes["JOINTS_0"],
               let weightsAcc = prim.attributes["WEIGHTS_0"],
-              let jointIndices0 = try? reader.readJointIndices(accessorIndex: jointsAcc),
-              let jointWeights0 = try? reader.readVec4(accessorIndex: weightsAcc),
-              jointIndices0.count >= vertexCount,
-              jointWeights0.count >= vertexCount else {
+              let fullJointIndices0 = try? reader.readJointIndices(accessorIndex: jointsAcc),
+              let fullJointWeights0 = try? reader.readVec4(accessorIndex: weightsAcc),
+              fullJointIndices0.count >= fullVertexCount,
+              fullJointWeights0.count >= fullVertexCount else {
             return nil
         }
+        let jointIndices0 = compactVertexBuffer(fullJointIndices0, usedVertices: usedVertices)
+        let jointWeights0 = compactVertexBuffer(fullJointWeights0, usedVertices: usedVertices)
+        let vertexCount = jointIndices0.count
 
         var jointIndices1: [SIMD4<UInt16>]?
         var jointWeights1: [SIMD4<Float>]?
@@ -587,10 +705,10 @@ enum VRMMeshBuilder {
            let w1Acc = prim.attributes["WEIGHTS_1"],
            let j1 = try? reader.readJointIndices(accessorIndex: j1Acc),
            let w1 = try? reader.readVec4(accessorIndex: w1Acc),
-           j1.count >= vertexCount,
-           w1.count >= vertexCount {
-            jointIndices1 = j1
-            jointWeights1 = w1
+           j1.count >= fullVertexCount,
+           w1.count >= fullVertexCount {
+            jointIndices1 = compactVertexBuffer(j1, usedVertices: usedVertices)
+            jointWeights1 = compactVertexBuffer(w1, usedVertices: usedVertices)
         }
 
         let influencesPerVertex = (jointIndices1 != nil && jointWeights1 != nil) ? 8 : 4
@@ -679,6 +797,7 @@ enum VRMMeshBuilder {
     private static func applyMorphTargets(
         to part: inout MeshResource.Part,
         prim: GLTFPrimitive,
+        usedVertices: [Int]?,
         morphTargetNames: [String],
         reader: GLTFBufferReader,
         convertVRM0: Bool
@@ -687,7 +806,7 @@ enum VRMMeshBuilder {
         for (tIdx, targetAttrs) in prim.targets.enumerated() {
             let name = tIdx < morphTargetNames.count ? morphTargetNames[tIdx] : "morph_\(tIdx)"
             if let dPosAcc = targetAttrs["POSITION"] {
-                var deltaPos = try reader.readVec3(accessorIndex: dPosAcc)
+                var deltaPos = compactVertexBuffer(try reader.readVec3(accessorIndex: dPosAcc), usedVertices: usedVertices)
                 if convertVRM0 {
                     deltaPos = deltaPos.map { VRMCoordinateConverter.convertVRM0PositionToVRM1($0) }
                 }

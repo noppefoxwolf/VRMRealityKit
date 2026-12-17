@@ -20,6 +20,7 @@ final class VRMRuntimeState {
     private var externalTransformBuffer: [(nodeIndex: Int, transform: VRMTransform)] = []
     private var lastSyncedLocalTransforms: [VRMTransform?]
     private let skinnedBindings: [VRMSkinnedMeshBinding]
+    private var cachedSkinnedJointIndexMaps: [[Int?]?]
     private let morphBindings: [VRMMorphMeshBinding]
     private var materialBindings: [VRMMaterialSlotBinding]
     private let firstPersonBindings: [VRMFirstPersonBinding]
@@ -69,6 +70,7 @@ final class VRMRuntimeState {
         self.externalTransformBuffer.reserveCapacity(self.externalReadableNodePairs.count)
         self.lastSyncedLocalTransforms = [VRMTransform?](repeating: nil, count: pipeline.nodeGraph.nodeCount)
         self.skinnedBindings = skinnedBindings
+        self.cachedSkinnedJointIndexMaps = [[Int?]?](repeating: nil, count: skinnedBindings.count)
         self.morphBindings = morphBindings
         self.materialBindings = materialBindings
         self.firstPersonBindings = firstPersonBindings
@@ -394,38 +396,68 @@ final class VRMRuntimeState {
     }
 
     private func syncSkinnedPoses() {
-        for binding in skinnedBindings {
+        var computedBySkeletonID: [String: [Transform]] = [:]
+        computedBySkeletonID.reserveCapacity(skinnedBindings.count)
+
+        for (bindingIdx, binding) in skinnedBindings.enumerated() {
+            let jointCount = binding.jointNodeIndices.count
+            let computedTransforms: [Transform]
+            if let cached = computedBySkeletonID[binding.skeletonID], cached.count == jointCount {
+                computedTransforms = cached
+            } else {
+                var transforms: [Transform] = []
+                transforms.reserveCapacity(jointCount)
+                for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
+                    transforms.append(jointPoseTransform(for: binding, jointIndex: jIdx, nodeIndex: nodeIdx))
+                }
+                computedBySkeletonID[binding.skeletonID] = transforms
+                computedTransforms = transforms
+            }
+
             if var comp = binding.entity.components[SkeletalPosesComponent.self],
                var defaultPose = comp.poses.default {
-                var changed = false
-                for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
-                    let transform = jointPoseTransform(for: binding, jointIndex: jIdx, nodeIndex: nodeIdx)
-                    let name = binding.jointNames[jIdx]
-                    let targetIdx: Int?
-                    if jIdx < defaultPose.jointNames.count, defaultPose.jointNames[jIdx] == name {
-                        targetIdx = jIdx
-                    } else {
-                        targetIdx = defaultPose.jointNames.firstIndex(of: name)
+                // Resolve joint name -> pose slot index once per binding instead of calling
+                // SkeletalPose.jointNames (which bridges all joint names from CoreRE) every frame.
+                let indexMap: [Int?]
+                if let cachedMap = cachedSkinnedJointIndexMaps[bindingIdx] {
+                    indexMap = cachedMap
+                } else {
+                    let poseJointNames = defaultPose.jointNames
+                    var nameToPoseIdx: [String: Int] = [:]
+                    nameToPoseIdx.reserveCapacity(poseJointNames.count)
+                    for (idx, name) in poseJointNames.enumerated() {
+                        nameToPoseIdx[name] = idx
                     }
-                    if let idx = targetIdx,
-                       !Self.rkTransformsApproximatelyEqual(defaultPose.jointTransforms[idx], transform) {
-                        defaultPose.jointTransforms[idx] = transform
+                    let builtMap = binding.jointNames.map { nameToPoseIdx[$0] }
+                    cachedSkinnedJointIndexMaps[bindingIdx] = builtMap
+                    indexMap = builtMap
+                }
+
+                var jointTransforms = defaultPose.jointTransforms
+                let poseTransformCount = jointTransforms.count
+                var changed = false
+                for jIdx in 0..<jointCount {
+                    guard let idx = indexMap[jIdx], idx < poseTransformCount else { continue }
+                    let transform = computedTransforms[jIdx]
+                    if !Self.rkTransformsApproximatelyEqual(jointTransforms[idx], transform) {
+                        jointTransforms[idx] = transform
                         changed = true
                     }
                 }
                 if changed {
+                    defaultPose.jointTransforms = jointTransforms
                     comp.poses.default = defaultPose
                     binding.entity.components.set(comp)
                 }
             } else {
                 var pairs: [(String, Transform)] = []
-                pairs.reserveCapacity(binding.jointNodeIndices.count)
-                for (jIdx, nodeIdx) in binding.jointNodeIndices.enumerated() {
-                    let transform = jointPoseTransform(for: binding, jointIndex: jIdx, nodeIndex: nodeIdx)
-                    pairs.append((binding.jointNames[jIdx], transform))
+                pairs.reserveCapacity(jointCount)
+                for jIdx in 0..<jointCount {
+                    pairs.append((binding.jointNames[jIdx], computedTransforms[jIdx]))
                 }
                 let pose = SkeletalPose(id: binding.skeletonID, joints: pairs)
                 binding.entity.components.set(SkeletalPosesComponent(poses: [pose]))
+                cachedSkinnedJointIndexMaps[bindingIdx] = nil
             }
         }
     }
