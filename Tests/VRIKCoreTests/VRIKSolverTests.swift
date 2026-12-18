@@ -134,6 +134,166 @@ struct VRIKSolverTests {
         #expect(vrikDot(upActual, upExpected) > 0.98)
     }
 
+    @Test func handAndFootRotationTargetsWorkWithZeroPositionWeight() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+        solver.configuration.locomotion.isEnabled = false
+
+        let handPosition = pose.modelPosition(of: .leftHand)!
+        let footPosition = pose.modelPosition(of: .leftFoot)!
+        let handRotation = VRIKQuaternion(angle: 0.6, axis: SIMD3<Float>(0, 1, 0))
+        let footRotation = VRIKQuaternion(angle: 0.4, axis: SIMD3<Float>(0, 0, 1))
+        let targets = VRIKTargets(
+            leftHand: VRIKTarget(
+                position: handPosition,
+                rotation: handRotation,
+                positionWeight: 0,
+                rotationWeight: 1
+            ),
+            leftFoot: VRIKTarget(
+                position: footPosition,
+                rotation: footRotation,
+                positionWeight: 0,
+                rotationWeight: 1
+            )
+        )
+
+        solver.solve(pose: &pose, targets: targets, deltaTime: 1.0 / 60.0)
+
+        let solvedHand = pose.modelRotation(of: .leftHand)!
+        let solvedFoot = pose.modelRotation(of: .leftFoot)!
+        #expect(solvedHand.angle > 0.5)
+        #expect(solvedFoot.angle > 0.3)
+    }
+
+    @Test func pelvisRotationTargetWorksWithZeroPositionWeight() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+        solver.configuration.locomotion.isEnabled = false
+        let pelvisRotation = VRIKQuaternion(angle: 0.5, axis: SIMD3<Float>(0, 1, 0))
+        let targets = VRIKTargets(
+            pelvis: VRIKTarget(
+                position: pose.modelPosition(of: .hips)!,
+                rotation: pelvisRotation,
+                positionWeight: 0,
+                rotationWeight: 1
+            )
+        )
+
+        solver.solve(pose: &pose, targets: targets, deltaTime: 1.0 / 60.0)
+
+        #expect((pose.modelRotation(of: .hips)!.inverse * pelvisRotation).angle < 1e-3)
+    }
+
+    @Test func rotationOnlyPelvisTargetDoesNotSuppressHeadPositionTracking() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+        solver.configuration.locomotion.isEnabled = false
+        let headPosition = SIMD3<Float>(0.18, 1.55, 0.08)
+        let pelvisRotation = VRIKQuaternion(angle: 0.35, axis: SIMD3<Float>(0, 1, 0))
+        let targets = VRIKTargets(
+            head: VRIKTarget(position: headPosition),
+            pelvis: VRIKTarget(
+                position: pose.modelPosition(of: .hips)!,
+                rotation: pelvisRotation,
+                positionWeight: 0,
+                rotationWeight: 1
+            )
+        )
+
+        solver.solve(pose: &pose, targets: targets, deltaTime: 1.0 / 60.0)
+
+        #expect(vrikLength(pose.modelPosition(of: .head)! - headPosition) < 0.005)
+        #expect((pose.modelRotation(of: .hips)!.inverse * pelvisRotation).angle < 1e-3)
+    }
+
+    @Test func partialForearmTwistRespectsHandRotationWeight() {
+        var baselinePose = makeHumanoidPose()
+        var baselineSolver = VRIKSolver()
+        baselineSolver.configuration.locomotion.isEnabled = false
+        baselineSolver.configuration.forearmTwistWeight = 0.65
+
+        let lowerArmPosition = baselinePose.modelPosition(of: .leftLowerArm)!
+        let handPosition = baselinePose.modelPosition(of: .leftHand)!
+        let forearmAxis = vrikNormalize(handPosition - lowerArmPosition)
+        let targetRotation = VRIKQuaternion(angle: 1.2, axis: forearmAxis)
+        let positionOnlyTargets = VRIKTargets(
+            leftHand: VRIKTarget(position: handPosition, positionWeight: 1, rotationWeight: 0)
+        )
+        baselineSolver.solve(pose: &baselinePose, targets: positionOnlyTargets, deltaTime: 1.0 / 60.0)
+
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+        solver.configuration.locomotion.isEnabled = false
+        solver.configuration.forearmTwistWeight = 0.65
+        let targets = VRIKTargets(
+            leftHand: VRIKTarget(
+                position: handPosition,
+                rotation: targetRotation,
+                positionWeight: 1,
+                rotationWeight: 0.5
+            )
+        )
+
+        solver.solve(pose: &pose, targets: targets, deltaTime: 1.0 / 60.0)
+
+        let baselineRotation = baselinePose.modelRotation(of: .leftHand)!
+        let desiredDelta = (targetRotation * baselineRotation.inverse).normalized
+        let expectedRotation = (
+            VRIKQuaternion.slerp(.identity, desiredDelta, t: 0.5) * baselineRotation
+        ).normalized
+        let solvedRotation = pose.modelRotation(of: .leftHand)!
+        #expect((expectedRotation.inverse * solvedRotation).angle < 0.01)
+    }
+
+    @Test func bodyYawSmoothingIsIndependentOfFrameRate() {
+        var pose60 = makeHumanoidPose()
+        var pose120 = makeHumanoidPose()
+        var solver60 = VRIKSolver()
+        var solver120 = VRIKSolver()
+        solver60.configuration.locomotion.isEnabled = false
+        solver120.configuration.locomotion.isEnabled = false
+
+        let neutralTarget = VRIKTargets(
+            head: VRIKTarget(position: SIMD3<Float>(0, 1.55, 0), rotation: .identity)
+        )
+        let turnedTarget = VRIKTargets(
+            head: VRIKTarget(
+                position: SIMD3<Float>(0, 1.55, 0),
+                rotation: VRIKQuaternion(eulerYXZ: 1.2, pitch: 0)
+            )
+        )
+        solver60.solve(pose: &pose60, targets: neutralTarget, deltaTime: 1.0 / 60.0)
+        solver120.solve(pose: &pose120, targets: neutralTarget, deltaTime: 1.0 / 120.0)
+
+        for _ in 0..<60 {
+            solver60.solve(pose: &pose60, targets: turnedTarget, deltaTime: 1.0 / 60.0)
+        }
+        for _ in 0..<120 {
+            solver120.solve(pose: &pose120, targets: turnedTarget, deltaTime: 1.0 / 120.0)
+        }
+
+        #expect(abs(solver60.bodyYaw - solver120.bodyYaw) < 1e-4)
+    }
+
+    @Test func zeroHeadRotationWeightDoesNotRotateTorso() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+        solver.configuration.locomotion.isEnabled = false
+        let targets = VRIKTargets(
+            head: VRIKTarget(
+                position: SIMD3<Float>(0, 1.55, 0),
+                rotation: VRIKQuaternion(eulerYXZ: 1.0, pitch: 0),
+                rotationWeight: 0
+            )
+        )
+
+        solver.solve(pose: &pose, targets: targets, deltaTime: 1.0 / 60.0)
+
+        #expect(abs(solver.bodyYaw) < 1e-4)
+        #expect(pose.modelRotation(of: .hips)!.angle < 1e-4)
+    }
+
     @Test func hipsHeightClampsAboveFloor() {
         var pose = makeHumanoidPose()
         var solver = VRIKSolver()

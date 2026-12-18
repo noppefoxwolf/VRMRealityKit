@@ -18,6 +18,8 @@ public struct VRMNormalizedRig: Sendable {
     public private(set) var normalizedRotations: [VRMHumanoidBone: VRMQuaternion] = [:]
     /// Model-space hips translation delta (already scaled by hips height ratio).
     public private(set) var scaledHipsTranslationDelta: SIMD3<Float> = .zero
+    /// Whether a normalized hips translation track was explicitly supplied, including a zero delta.
+    public private(set) var hasNormalizedHipsTranslationDelta = false
 
     /// Optional bones whose normalized rotations should be composed onto present child bones if missing on the avatar.
     private static let optionalBoneCompositionMap: [(optional: VRMHumanoidBone, children: [VRMHumanoidBone])] = [
@@ -56,11 +58,13 @@ public struct VRMNormalizedRig: Sendable {
     ) {
         let ratio = restHipsHeight / max(abs(sourceHipsHeight), 1e-4)
         scaledHipsTranslationDelta = delta * ratio
+        hasNormalizedHipsTranslationDelta = true
     }
 
     public mutating func clear() {
         normalizedRotations.removeAll()
         scaledHipsTranslationDelta = .zero
+        hasNormalizedHipsTranslationDelta = false
     }
 
     /// Converts normalized bone rotations into the model's local bone space and writes them to `graph`.

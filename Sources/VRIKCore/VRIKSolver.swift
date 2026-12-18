@@ -61,7 +61,7 @@ public struct VRIKSolver: Sendable, Equatable {
         let lateralSign = detectLeftLateralSign(in: pose)
 
         // 2. Pelvis / Body tracking
-        solveBodyAndPelvis(pose: &pose, targets: targets, floorY: floorY)
+        solveBodyAndPelvis(pose: &pose, targets: targets, deltaTime: deltaTime, floorY: floorY)
         pose.updateForwardKinematics()
 
         // 3. Spine & Head orientation + head position compensation
@@ -71,7 +71,8 @@ public struct VRIKSolver: Sendable, Equatable {
         // 4. Arms (scapulohumeral shoulder follow + pole-aligned 2-bone IK + forearm twist distribution)
         let bodyRot = VRIKQuaternion(angle: bodyYaw, axis: SIMD3<Float>(0, 1, 0))
         let elbowRestBend = bodyRot.act(SIMD3<Float>(0, 0, -1))
-        if let leftHand = targets.leftHand, leftHand.positionWeight > 1e-4 {
+        if let leftHand = targets.leftHand,
+           leftHand.positionWeight > 1e-4 || leftHand.rotationWeight > 1e-4 {
             let defaultPole = adjustedLateral(configuration.leftElbowPoleOffset, sign: lateralSign)
             solveArm(
                 pose: &pose,
@@ -84,7 +85,8 @@ public struct VRIKSolver: Sendable, Equatable {
                 restBendDirection: elbowRestBend
             )
         }
-        if let rightHand = targets.rightHand, rightHand.positionWeight > 1e-4 {
+        if let rightHand = targets.rightHand,
+           rightHand.positionWeight > 1e-4 || rightHand.rotationWeight > 1e-4 {
             let defaultPole = adjustedLateral(configuration.rightElbowPoleOffset, sign: lateralSign)
             solveArm(
                 pose: &pose,
@@ -131,23 +133,31 @@ public struct VRIKSolver: Sendable, Equatable {
     private mutating func solveBodyAndPelvis(
         pose: inout VRIKSkeletonPose,
         targets: VRIKTargets,
+        deltaTime: Float,
         floorY: Float
     ) {
         guard let hipsRestPos = pose.restModelPosition(of: .hips) else { return }
 
-        if let pelvis = targets.pelvis, pelvis.positionWeight > 1e-4 {
-            let targetPos = pelvis.resolvedPosition
-            let blendedPos = vrikLerp(hipsRestPos, targetPos, t: vrikClamp(pelvis.positionWeight, min: 0, max: 1))
-            pose.setModelPosition(
-                SIMD3<Float>(blendedPos.x, max(blendedPos.y, floorY + configuration.minHipsHeight), blendedPos.z),
-                for: .hips
-            )
+        let hasPelvisRotationTarget = targets.pelvis?.resolvedRotation != nil
+            && (targets.pelvis?.rotationWeight ?? 0) > 1e-4
+
+        if let pelvis = targets.pelvis {
+            if pelvis.positionWeight > 1e-4 {
+                let targetPos = pelvis.resolvedPosition
+                let blendedPos = vrikLerp(hipsRestPos, targetPos, t: vrikClamp(pelvis.positionWeight, min: 0, max: 1))
+                pose.setModelPosition(
+                    SIMD3<Float>(blendedPos.x, max(blendedPos.y, floorY + configuration.minHipsHeight), blendedPos.z),
+                    for: .hips
+                )
+            }
             if let pelvisRot = pelvis.resolvedRotation, pelvis.rotationWeight > 1e-4 {
-                updateBodyYaw(targetYaw: pelvisRot.yaw, deadzone: 0)
                 let delta = VRIKQuaternion.slerp(.identity, pelvisRot, t: pelvis.rotationWeight)
+                updateBodyYaw(targetYaw: delta.yaw, deadzone: 0, deltaTime: deltaTime)
                 pose.applyModelDeltaRotation(delta, to: .hips)
             }
-            return
+            if pelvis.positionWeight > 1e-4 {
+                return
+            }
         }
 
         guard let head = targets.head, head.positionWeight > 1e-4,
@@ -157,9 +167,20 @@ public struct VRIKSolver: Sendable, Equatable {
 
         let offset = configuration.headBodyPositionOffset ?? (hipsRestPos - headRestPos)
 
-        if let headRot = head.resolvedRotation {
-            updateBodyYaw(targetYaw: headRot.yaw, deadzone: max(configuration.headYawDeadzone, 0))
-        } else if !hasInitializedBodyYaw {
+        if !hasPelvisRotationTarget,
+           let headRot = head.resolvedRotation,
+           head.rotationWeight > 1e-4 {
+            let weightedHeadRot = VRIKQuaternion.slerp(
+                .identity,
+                headRot,
+                t: vrikClamp(head.rotationWeight, min: 0, max: 1)
+            )
+            updateBodyYaw(
+                targetYaw: weightedHeadRot.yaw,
+                deadzone: max(configuration.headYawDeadzone, 0),
+                deltaTime: deltaTime
+            )
+        } else if !hasPelvisRotationTarget, !hasInitializedBodyYaw {
             bodyYaw = 0
             hasInitializedBodyYaw = true
         }
@@ -174,10 +195,12 @@ public struct VRIKSolver: Sendable, Equatable {
             blendedHips.z
         )
         pose.setModelPosition(clampedHips, for: .hips)
-        pose.applyModelDeltaRotation(yawQuat, to: .hips)
+        if !hasPelvisRotationTarget {
+            pose.applyModelDeltaRotation(yawQuat, to: .hips)
+        }
     }
 
-    private mutating func updateBodyYaw(targetYaw: Float, deadzone: Float) {
+    private mutating func updateBodyYaw(targetYaw: Float, deadzone: Float, deltaTime: Float) {
         if !hasInitializedBodyYaw {
             // Start aligned to neutral (or within deadzone of initial head yaw) so small head glances stay natural.
             if abs(targetYaw) <= deadzone {
@@ -188,7 +211,9 @@ public struct VRIKSolver: Sendable, Equatable {
             hasInitializedBodyYaw = true
             return
         }
-        let smoothness = vrikClamp(configuration.turnSmoothness, min: 0.01, max: 1.0)
+        let smoothness = vrikClamp(configuration.turnSmoothness, min: 0, max: 1.0)
+        let dt = max(deltaTime, 0)
+        guard smoothness > 0, dt > 0 else { return }
         var diff = targetYaw - bodyYaw
         while diff > .pi { diff -= 2 * .pi }
         while diff < -.pi { diff += 2 * .pi }
@@ -196,7 +221,9 @@ public struct VRIKSolver: Sendable, Equatable {
         // Head-trunk deadzone: keep torso still for comfortable cervical glances within ±deadzone.
         guard abs(diff) > deadzone else { return }
         let excess = diff > 0 ? (diff - deadzone) : (diff + deadzone)
-        bodyYaw += excess * smoothness
+        // Preserve the existing 60 Hz tuning while making the response time-based.
+        let response = 1.0 - pow(1.0 - smoothness, dt * 60.0)
+        bodyYaw += excess * response
     }
 
     // MARK: - Spine & Head
@@ -251,7 +278,7 @@ public struct VRIKSolver: Sendable, Equatable {
 
         // Two-pass head position lock: compensate hips translation for any head drift
         // introduced by spine pitch/roll (only when pelvis is not explicitly pinned).
-        if targets.pelvis == nil,
+        if (targets.pelvis?.positionWeight ?? 0) <= 1e-4,
            headTarget.positionWeight > 1e-4,
            let currentHeadPos = pose.modelPosition(of: .head),
            let currentHipsPos = pose.modelPosition(of: .hips) {
@@ -333,6 +360,7 @@ public struct VRIKSolver: Sendable, Equatable {
             let desiredModelRot = (handRot * handRestRot).normalized
             let delta = (desiredModelRot * currentHandRot.inverse).normalized
             let blended = VRIKQuaternion.slerp(.identity, delta, t: vrikClamp(target.rotationWeight, min: 0, max: 1))
+            let weightedDesiredModelRot = (blended * currentHandRot).normalized
 
             let twistRatio = vrikClamp(configuration.forearmTwistWeight, min: 0, max: 0.85)
             if twistRatio > 1e-4,
@@ -345,9 +373,10 @@ public struct VRIKSolver: Sendable, Equatable {
                 pose.applyModelDeltaRotation(forearmTwist, to: lowerArm)
                 pose.updateForwardKinematics()
                 if let updatedHandRot = pose.modelRotation(of: hand) {
-                    let remainingHandDelta = (desiredModelRot * updatedHandRot.inverse).normalized
-                    let remainingBlended = VRIKQuaternion.slerp(.identity, remainingHandDelta, t: vrikClamp(target.rotationWeight, min: 0, max: 1))
-                    pose.applyModelDeltaRotation(remainingBlended, to: hand)
+                    // The target was already weighted above. Apply the exact residual to that
+                    // weighted orientation rather than weighting the residual a second time.
+                    let remainingHandDelta = (weightedDesiredModelRot * updatedHandRot.inverse).normalized
+                    pose.applyModelDeltaRotation(remainingHandDelta, to: hand)
                     pose.updateForwardKinematics()
                 }
             } else {
@@ -394,7 +423,8 @@ public struct VRIKSolver: Sendable, Equatable {
 
         let kneeRestBend = bodyRot.act(SIMD3<Float>(0, 0, 1))
 
-        if let leftFoot = leftTarget, leftFoot.positionWeight > 1e-4 {
+        if let leftFoot = leftTarget,
+           leftFoot.positionWeight > 1e-4 || leftFoot.rotationWeight > 1e-4 {
             let defaultPole = adjustedLateral(configuration.leftKneePoleOffset, sign: lateralSign)
             solveLeg(
                 pose: &pose,
@@ -406,7 +436,8 @@ public struct VRIKSolver: Sendable, Equatable {
                 restBendDirection: kneeRestBend
             )
         }
-        if let rightFoot = rightTarget, rightFoot.positionWeight > 1e-4 {
+        if let rightFoot = rightTarget,
+           rightFoot.positionWeight > 1e-4 || rightFoot.rotationWeight > 1e-4 {
             let defaultPole = adjustedLateral(configuration.rightKneePoleOffset, sign: lateralSign)
             solveLeg(
                 pose: &pose,

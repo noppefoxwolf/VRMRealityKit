@@ -1,69 +1,139 @@
 # VRMRealityKit
 
-VRM 0.x / VRM 1.0 アバターを Apple の **RealityKit**（iOS 18+ / macOS 15+ / visionOS 2+）で読み込み・描画・制御するための、フルスクラッチ Swift 6 / SwiftPM ライブラリです。
+A Swift 6 / Swift Package Manager library for loading, rendering, and controlling VRM 0.x and VRM 1.0 avatars with Apple RealityKit.
 
-## アーキテクチャ
+**Platforms:** iOS 18+, macOS 15+, and visionOS 2+.
 
-プラットフォーム非依存のパース・マイグレーション・物理演算ロジックを Apple フレームワークから完全に分離した 3 層構造を採用しており、`VRMGLTF` と `VRMCore` は Linux / macOS のどちらでも `swift test` で高速に単体テストできます。
+<div align="center">
+  <img src="docs/images/vrik-seed-san-demo.jpg" alt="Seed-san running with VRIK in the VRMRealityKit sample app" width="360">
+  <p><em>Seed-san running with live head and hand targets in the VRIK sample.</em></p>
+</div>
 
-| モジュール | 役割 | 依存 |
+## Features
+
+- Parses GLB/glTF 2.0 and VRM 0.x / 1.0. VRM 0.x documents are migrated to the unified VRM 1.0 runtime model.
+- Loads VRM assets into RealityKit `Entity` hierarchies and exposes runtime behavior through ECS components and systems.
+- Supports VRM expressions, LookAt, FirstPerson rendering, SpringBone, Node Constraints, VRMA playback, and VRM 1.0 export.
+- Renders MToon materials with a Metal shader on supported platforms. On visionOS, where `CustomMaterial` is unavailable, the default provider falls back to `PhysicallyBasedMaterial`; custom providers can supply other materials.
+- Includes a cross-platform VRIK solver and a RealityKit integration for head, pelvis, hand, and foot targets, two-bone limbs, pole hints, and procedural foot stepping.
+
+## Swift Package products
+
+| Product | Purpose | Dependencies |
 | --- | --- | --- |
-| **`VRMGLTF`** | GLB バイナリパーサー、glTF 2.0 JSON スキーマ、ストライド/正規化/Sparse Accessor 対応 `GLTFBufferReader` | `Foundation` のみ |
-| **`VRMCore`** | VRM 0.x / 1.0 スキーマ、統一 `VRMDocument`、VRM 0.x → 1.0 マイグレーションエンジン、座標系変換、Expression / LookAt / NodeConstraint / SpringBone ランタイム | `VRMGLTF` |
-| **`VRMRealityKit`** | `Entity.loadVRM(...)`、`VRMConfiguration`、ECS `Component` 群（`VRMComponent` / `VRMExpressionComponent` / `VRMLookAtComponent` / `VRMSpringBoneComponent` / `VRMHumanoidPoseComponent` / `VRMAnimationComponent`）、`VRMSystem`、MToon 1.0 Metal シェーダー | `VRMCore`, `RealityKit`, `Metal` |
+| `VRMGLTF` | GLB reader/writer, glTF 2.0 decoding, and typed buffer/accessor access | Foundation |
+| `VRMCore` | VRM schemas, 0.x migration, document validation, normalized poses, animation, expressions, LookAt, constraints, SpringBone, and export | `VRMGLTF` |
+| `VRMCore_SwiftUI` | SwiftUI helpers for VRM metadata and thumbnails | `VRMCore` |
+| `VRMRealityKit` | RealityKit loading, ECS components/systems, skinning, materials, and MToon rendering | `VRMCore`, `VRMGLTF`, RealityKit, Metal |
+| `VRIKCore` | Platform-independent humanoid skeleton math, analytic limb IK, and locomotion | None |
+| `VRIK` | RealityKit `VRIKComponent` and per-frame solver systems | `VRIKCore`, RealityKit |
 
-## VRM 互換性マトリクス
+`VRMGLTF`, `VRMCore`, and `VRIKCore` keep their core logic independent from RealityKit, making them suitable for fast unit tests on supported Swift platforms.
 
-すべての VRM 0.x モデルはロード時に VRM 1.0 の統一モデル（`VRMDocument`）へ自動マイグレーションされます。
+## VRM compatibility
 
-| 機能 | VRM 1.0 | VRM 0.x（自動マイグレーション） |
+VRM 0.x files are converted to the unified `VRMDocument` representation during loading.
+
+| Feature | VRM 1.0 | VRM 0.x migration |
 | --- | --- | --- |
-| 座標系 | `+Z` 前方（右手 Y-up） | `-Z` 前方 → Y 軸 180° 回転で `+Z` へ正規化（頂点・法線・モーフ差分・IBM・SpringBone・LookAt） |
-| Humanoid | 55 標準ボーン + 必須 17 ボーン検証 | `humanBones` 配列および親指ボーン命名差分の正規化 |
-| Expressions | `VRMC_vrm.expressions`（`isBinary`, `overrideBlink/LookAt/Mouth`, Morph/Color/UV Bind） | `blendShapeMaster`（`joy→happy`, `a→aa`, `blink_l→blinkLeft` 等、`weight/100` 正規化、`mesh→node` 解決） |
-| LookAt | `bone` / `expression` モード + 4 方向 RangeMap | `firstPerson.lookAt*` + `firstPersonBoneOffset` 座標変換 |
-| FirstPerson | `meshAnnotations`（`auto`/`both`/`firstPersonOnly`/`thirdPersonOnly`） | `firstPerson.meshAnnotations`（`mesh→node` 解決） |
-| SpringBone | `VRMC_springBone`（Verlet 積分、Sphere/Capsule Collider、`center` 空間、サブステップ安定化） | `secondaryAnimation`（`stiffiness` 対応、ルートボーンから子階層へチェーン展開、重力/コライダー座標変換） |
-| Node Constraints | `VRMC_node_constraint`（`Roll` / `Aim` / `Rotation`、トポロジカルソート・循環参照検出） | — |
-| MToon | `VRMC_materials_mtoon`（Metal `CustomMaterial` サーフェスシェーダー + アウトラインジオメトリモディファイア） | `materialProperties`（`VRM/MToon` パラメータ変換） |
+| Coordinates | Right-handed, Y-up, +Z forward | Converts the -Z-forward convention to +Z, including node transforms, mesh data, and related runtime data |
+| Humanoid | Standard humanoid bones and required-bone validation | Normalizes the `humanBones` representation and legacy thumb naming |
+| Expressions | `VRMC_vrm.expressions`, binary expressions, overrides, morph/material/UV binds | Migrates `blendShapeMaster` presets and binds |
+| LookAt | Bone and expression modes with range maps | Migrates `firstPerson.lookAt*` data and offsets |
+| FirstPerson | `meshAnnotations` and visibility modes | Resolves legacy mesh annotations to nodes |
+| SpringBone | Verlet simulation, colliders, center space, and sub-stepping | Migrates `secondaryAnimation`, chains, gravity, and colliders |
+| Node Constraints | Roll, Aim, and Rotation constraints with dependency ordering | — |
+| MToon | `VRMC_materials_mtoon` shader/material mapping | Migrates legacy `VRM/MToon` properties |
 
-> **visionOS でのマテリアル描画**: visionOS では `CustomMaterial` が提供されないため、デフォルトで `PhysicallyBasedMaterial` にフォールバックします。`VRMMaterialProvider` プロトコルを実装して `VRMConfiguration.materialProvider` に渡すことで、独自の `ShaderGraphMaterial` へ差し替え可能です。
+## Installation
 
-## 使い方
+In Xcode, add this package using:
 
-### SwiftUI `RealityView` での読み込みと ECS 制御
+```text
+https://github.com/noppefoxwolf/VRMRealityKit.git
+```
+
+Then add the products your target uses (for example, `VRMRealityKit`, `VRIK`, and `VRIKCore`). `VRMCore_SwiftUI` is optional.
+
+## Loading and controlling a VRM avatar
+
+Register RealityKit systems **before a `Scene` is created**. When using VRIK with the VRM runtime, register VRIK before `VRMSystem` so that the VRM update pipeline reads the solved bone transforms in the same frame.
 
 ```swift
-import SwiftUI
 import RealityKit
+import SwiftUI
 import VRMRealityKit
+import VRIK
+import VRIKCore
+
+@main
+struct AvatarApp: App {
+    init() {
+        VRMSystem.registerAll()
+        VRIKBeforeSystem<VRMSystem>.registerAll()
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            AvatarView()
+        }
+    }
+}
 
 struct AvatarView: View {
-    @State private var avatar: Entity?
-
     var body: some View {
         RealityView { content in
-            let entity = try await Entity.loadVRM(named: "Avatar")
-            content.add(entity)
-            avatar = entity
+            let avatar = try await Entity.loadVRM(named: "Seed-san")
 
-            // RealityKit ECS コンポーネント経由で表情・視線・風力などを制御
-            entity.vrmExpressions?[.happy] = 0.7
-            entity.vrmLookAt?.target = .worldPosition(SIMD3<Float>(0, 1.5, 2.0))
-            entity.vrmSpringBone?.externalForce = SIMD3<Float>(0.5, 0, 0)
+            // Let VRMSystem read external IK edits from the humanoid bone entities.
+            avatar.vrmHumanoidPose = VRMHumanoidPoseComponent(
+                readsExternalBoneTransforms: true,
+                externalBoneReadScope: .humanoidOnly
+            )
+
+            avatar.vrik = VRIKComponent(
+                mapping: .autoDetect,
+                targets: VRIKTargets(
+                    head: VRIKTarget(
+                        position: SIMD3<Float>(0, 1.55, 0),
+                        rotation: .identity
+                    ),
+                    leftHand: VRIKTarget(position: SIMD3<Float>(0.35, 1.2, 0.2)),
+                    rightHand: VRIKTarget(position: SIMD3<Float>(-0.35, 1.2, 0.2))
+                ),
+                isEnabled: true
+            )
+
+            content.add(avatar)
         }
     }
 }
 ```
 
-> **重要（RealityKit の System 登録タイミング）**: RealityKit の `System` は `RealityView` が `Scene` を生成する**前**に登録されている必要があります。アプリ起動時（`App.init()`）に `VRMSystem.registerAll()` を 1 回呼び出しておくと、シーンに追加した VRM `Entity` が毎フレーム VRM 1.0 仕様の更新順序（**Humanoid → Expressions → LookAt → NodeConstraints → SpringBone**）に従って自動更新されます。
+VRIK target positions and rotations are expressed in the avatar root's local/model space. For non-VRM rigs, provide a `VRIKRigMapping.custom` map when automatic name matching is insufficient. If using VRIK without `VRMSystem`, register `VRIKSystem.registerAll()` before creating the scene.
 
-### サンプルアプリ（`Example/Example.xcodeproj`）
+For other loading options, use `Entity.loadVRM(contentsOf:)` or `Entity.loadVRM(data:)`. VRM runtime components can also be controlled independently, for example:
 
-リポジトリ内の `Example/Example.xcodeproj` を Xcode で開くと（macOS / iOS 対応）、同梱の公式サンプルモデル **Seed-san**（VRM Public License 1.0 / VirtualCast, Inc.）を使って、表情・LookAt・SpringBone・ポーズ・マテリアル切替・任意の `.vrm` ファイル読み込みをすぐに試せます。
+```swift
+avatar.vrmExpressions?[.happy] = 0.7
+avatar.vrmLookAt?.target = .worldPosition(SIMD3<Float>(0, 1.5, 2.0))
+avatar.vrmSpringBone?.externalForce = SIMD3<Float>(0.5, 0, 0)
+```
 
-### テストの実行
+## Sample app
+
+Open `Example/Example.xcodeproj` in Xcode to try the bundled viewer. It includes sample selection, camera presets, expressions, LookAt, SpringBone controls, demo poses, VRIK targets, and `.vrm` file import.
+
+The bundled models are third-party assets and retain their own licenses. See [`Example/Example/Resources/LICENSE_Samples.txt`](Example/Example/Resources/LICENSE_Samples.txt) for attribution and source links.
+
+## Tests
+
+Run the package tests with:
 
 ```bash
 swift test
 ```
+
+## License
+
+The original source code and project documentation are licensed under the MIT License; see [`LICENSE`](LICENSE). Bundled VRM models and screenshots depicting those models are not relicensed by the project license and remain subject to their individual notices. See [`LICENSE_Samples.txt`](Example/Example/Resources/LICENSE_Samples.txt).

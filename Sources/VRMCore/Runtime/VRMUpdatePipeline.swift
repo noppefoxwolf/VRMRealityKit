@@ -102,15 +102,20 @@ public struct VRMUpdatePipeline: Sendable {
         externalLocalTransforms: [Int: VRMTransform]? = nil
     ) -> VRMFrameResult {
         nodeGraph.localTransforms = nodeGraph.restTransforms
+        var externalHipsTranslation: SIMD3<Float>?
+        let hipsNodeIndex = document.humanoid.nodeIndex(for: .hips)
         if let externalLocalTransforms {
             for (nodeIdx, transform) in externalLocalTransforms {
                 guard nodeIdx >= 0, nodeIdx < nodeGraph.nodeCount,
                       !protectedRuntimeNodes.contains(nodeIdx)
                 else { continue }
                 nodeGraph.localTransforms[nodeIdx] = transform
+                if nodeIdx == hipsNodeIndex {
+                    externalHipsTranslation = transform.translation
+                }
             }
         }
-        return finishUpdate(deltaTime: deltaTime)
+        return finishUpdate(deltaTime: deltaTime, externalHipsTranslation: externalHipsTranslation)
     }
 
     /// Advances all VRM subsystems by `deltaTime` seconds using a reusable array buffer of
@@ -121,21 +126,38 @@ public struct VRMUpdatePipeline: Sendable {
         externalLocalTransforms: [(nodeIndex: Int, transform: VRMTransform)]
     ) -> VRMFrameResult {
         nodeGraph.localTransforms = nodeGraph.restTransforms
+        var externalHipsTranslation: SIMD3<Float>?
+        let hipsNodeIndex = document.humanoid.nodeIndex(for: .hips)
         for entry in externalLocalTransforms {
             guard entry.nodeIndex >= 0, entry.nodeIndex < nodeGraph.nodeCount,
                   !protectedRuntimeNodes.contains(entry.nodeIndex)
             else { continue }
             nodeGraph.localTransforms[entry.nodeIndex] = entry.transform
+            if entry.nodeIndex == hipsNodeIndex {
+                externalHipsTranslation = entry.transform.translation
+            }
         }
-        return finishUpdate(deltaTime: deltaTime)
+        return finishUpdate(deltaTime: deltaTime, externalHipsTranslation: externalHipsTranslation)
     }
 
-    private mutating func finishUpdate(deltaTime: Float) -> VRMFrameResult {
+    private mutating func finishUpdate(
+        deltaTime: Float,
+        externalHipsTranslation: SIMD3<Float>?
+    ) -> VRMFrameResult {
         let dt = max(deltaTime, 0)
         elapsedTime += dt
 
         // 1. Apply Normalized Rig & raw humanoid overrides on top of rest/external transforms
         normalizedRig.apply(to: &nodeGraph)
+        // `VRMNormalizedRig.apply` starts from rest-pose hips translation. When no normalized
+        // hips track is active, retain an externally tracked hips position (e.g. VRIK pelvis/HMD).
+        if !normalizedRig.hasNormalizedHipsTranslationDelta,
+           let hipsIdx = document.humanoid.nodeIndex(for: .hips),
+           hipsIdx >= 0,
+           hipsIdx < nodeGraph.nodeCount,
+           let externalHipsTranslation {
+            nodeGraph.localTransforms[hipsIdx].translation = externalHipsTranslation
+        }
         for (bone, rotOffset) in humanoidBoneRotations {
             if let nodeIdx = document.humanoid.nodeIndex(for: bone), nodeIdx < nodeGraph.nodeCount {
                 nodeGraph.localTransforms[nodeIdx].rotation = (nodeGraph.restTransforms[nodeIdx].rotation * rotOffset).normalized

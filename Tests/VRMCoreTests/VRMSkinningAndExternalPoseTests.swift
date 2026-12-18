@@ -101,6 +101,45 @@ struct VRMSkinningAndExternalPoseTests {
         #expect(dstDot > 0.999)
     }
 
+    @Test("VRMUpdatePipeline preserves externally tracked hips translation without normalized hips motion")
+    func testExternalHipsTranslationSurvivesEmptyNormalizedPose() throws {
+        let gltfJSON: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "nodes": [
+                ["name": "hips", "translation": [0, 0.9, 0], "children": [1]],
+                ["name": "head", "translation": [0, 1.0, 0]],
+            ],
+        ]
+        let gltf = try GLTFDocument.decode(from: try JSONSerialization.data(withJSONObject: gltfJSON))
+        let doc = VRMDocument(
+            version: .vrm1(specVersion: "1.0"),
+            gltf: gltf,
+            binaryChunk: nil,
+            requiresVRM0CoordinateConversion: false,
+            meta: VRMMeta(name: "ExternalHipsTranslationTest"),
+            humanoid: VRMHumanoid(humanBones: [.hips: 0, .head: 1]),
+            expressions: [:],
+            lookAt: .default,
+            firstPerson: .empty,
+            springBone: .empty,
+            materials: [],
+            nodeConstraints: []
+        )
+
+        var pipeline = try VRMUpdatePipeline(document: doc)
+        let externallyTrackedHips = SIMD3<Float>(0.25, 1.05, -0.12)
+        let externalTransforms: [(nodeIndex: Int, transform: VRMTransform)] = [
+            (0, VRMTransform(translation: externallyTrackedHips)),
+        ]
+
+        pipeline.update(deltaTime: 0, externalLocalTransforms: externalTransforms)
+
+        let resultingHips = pipeline.nodeGraph.localTransforms[0].translation
+        #expect(vrmLength(resultingHips - externallyTrackedHips) < 1e-5)
+        let resultingHead = pipeline.nodeGraph.modelMatrices[1].transformPoint(.zero)
+        #expect(vrmLength(resultingHead - (externallyTrackedHips + SIMD3<Float>(0, 1, 0))) < 1e-5)
+    }
+
     @Test("VRMUpdatePipeline array-based externalLocalTransforms overload matches dictionary behavior and protects constraint nodes")
     func testArrayBufferExternalBoneTransforms() throws {
         let gltfJSON: [String: Any] = [
