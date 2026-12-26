@@ -309,11 +309,15 @@ public struct VRIKSolver: Sendable, Equatable {
         // Scapulohumeral rhythm (Inman et al.):
         // First ~30° (setting phase) is glenohumeral only; beyond that, shoulder contributes ~1/3 (2:1 ratio)
         // clamped to physiological clavicle elevation/protraction (`maxShoulderAngle`).
+        // Clavicle depresses much less than it elevates/protracts, so attenuate downward-only depression
+        // when the arm is simply hanging at the avatar's side.
         if configuration.shoulderFollowWeight > 1e-4,
            let shoulderPos = pose.modelPosition(of: shoulder),
            let upperPos = pose.modelPosition(of: upperArm) {
             let restDir = vrikNormalize(upperPos - shoulderPos)
-            let toTarget = vrikNormalize(targetPos - shoulderPos, fallback: restDir)
+            let rawToTarget = vrikNormalize(targetPos - shoulderPos, fallback: restDir)
+            let dampedY = rawToTarget.y < 0 ? rawToTarget.y * 0.25 : rawToTarget.y
+            let toTarget = vrikNormalize(SIMD3<Float>(rawToTarget.x, dampedY, rawToTarget.z), fallback: restDir)
             let fullShoulderDelta = VRIKQuaternion(from: restDir, to: toTarget)
             let totalAngle = fullShoulderDelta.angle
             let settingPhase = max(configuration.shoulderSettingPhaseAngle, 0)
@@ -335,7 +339,26 @@ public struct VRIKSolver: Sendable, Equatable {
               let c = pose.modelPosition(of: hand)
         else { return }
 
-        let pole = target.polePosition ?? (a + defaultPoleOffset)
+        let pole: SIMD3<Float>
+        if let explicitPole = target.polePosition {
+            pole = explicitPole
+        } else {
+            // Dynamically adapt elbow pole: when the hand is raised in front of the chest/face
+            // (e.g., holding a phone / selfie), drop the elbow slightly lower so the forearm angles
+            // up naturally toward the hand rather than flaring straight behind the torso.
+            var offset = defaultPoleOffset
+            let shoulderToHand = targetPos - a
+            let forwardness = vrikDot(shoulderToHand, -restBendDirection) // +Z in body space
+            if forwardness > 0.08 {
+                let forwardFactor = vrikClamp((forwardness - 0.08) / 0.35, min: 0, max: 1)
+                offset.y -= 0.28 * forwardFactor
+                if shoulderToHand.y > -0.10 {
+                    let liftFactor = vrikClamp((shoulderToHand.y + 0.10) / 0.35, min: 0, max: 1)
+                    offset.y -= 0.18 * liftFactor * forwardFactor
+                }
+            }
+            pole = a + offset
+        }
         let result = TwoBoneIKSolver.solve(
             rootPosition: a,
             midPosition: b,
@@ -363,20 +386,22 @@ public struct VRIKSolver: Sendable, Equatable {
             let weightedDesiredModelRot = (blended * currentHandRot).normalized
 
             let twistRatio = vrikClamp(configuration.forearmTwistWeight, min: 0, max: 0.85)
-            if twistRatio > 1e-4,
-               let lowerPos = pose.modelPosition(of: lowerArm),
+            let maxWristSwing = max(configuration.maxWristSwingAngle, 0.05)
+            if let lowerPos = pose.modelPosition(of: lowerArm),
                let handPos = pose.modelPosition(of: hand),
                vrikLengthSquared(handPos - lowerPos) > 1e-8 {
                 let forearmAxis = vrikNormalize(handPos - lowerPos)
-                let (_, twist) = blended.swingTwist(around: forearmAxis)
-                let forearmTwist = VRIKQuaternion.slerp(.identity, twist, t: twistRatio)
-                pose.applyModelDeltaRotation(forearmTwist, to: lowerArm)
-                pose.updateForwardKinematics()
+                if twistRatio > 1e-4 {
+                    let (_, twist) = blended.swingTwist(around: forearmAxis)
+                    let forearmTwist = VRIKQuaternion.slerp(.identity, twist, t: twistRatio)
+                    pose.applyModelDeltaRotation(forearmTwist, to: lowerArm)
+                    pose.updateForwardKinematics()
+                }
                 if let updatedHandRot = pose.modelRotation(of: hand) {
-                    // The target was already weighted above. Apply the exact residual to that
-                    // weighted orientation rather than weighting the residual a second time.
                     let remainingHandDelta = (weightedDesiredModelRot * updatedHandRot.inverse).normalized
-                    pose.applyModelDeltaRotation(remainingHandDelta, to: hand)
+                    let (wristSwing, wristTwist) = remainingHandDelta.swingTwist(around: forearmAxis)
+                    let clampedSwing = wristSwing.clamped(maxAngle: maxWristSwing)
+                    pose.applyModelDeltaRotation((clampedSwing * wristTwist).normalized, to: hand)
                     pose.updateForwardKinematics()
                 }
             } else {
@@ -414,10 +439,10 @@ public struct VRIKSolver: Sendable, Equatable {
                 configuration: configuration.locomotion
             )
             if leftTarget == nil {
-                leftTarget = VRIKTarget(position: stepped.left)
+                leftTarget = VRIKTarget(position: stepped.left, rotation: bodyRot)
             }
             if rightTarget == nil {
-                rightTarget = VRIKTarget(position: stepped.right)
+                rightTarget = VRIKTarget(position: stepped.right, rotation: bodyRot)
             }
         }
 

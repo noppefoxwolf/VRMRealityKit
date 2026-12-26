@@ -79,6 +79,9 @@ public struct VRIKConfiguration: Sendable, Equatable {
     /// Fraction (`0...1`) of wrist axial roll distributed along the forearm (`0.65` reflects radioulnar
     /// pronation/supination vs. 2-DOF radiocarpal wrist).
     public var forearmTwistWeight: Float
+    /// Maximum physiological wrist flexion/extension/deviation angle (radians, default `60°`) relative
+    /// to the forearm axis, preventing unnatural wrist folding under extreme tracker orientations.
+    public var maxWristSwingAngle: Float
     /// Soft extension margin (`0...0.08`) that smoothly eases limb extension near full reach to avoid
     /// hyperextension and IK popping.
     public var softReachMargin: Float
@@ -105,6 +108,7 @@ public struct VRIKConfiguration: Sendable, Equatable {
         shoulderFollowWeight: Float = 0.33,
         maxShoulderAngle: Float = 0.4363, // 25 deg
         forearmTwistWeight: Float = 0.65,
+        maxWristSwingAngle: Float = 1.0472, // 60 deg
         softReachMargin: Float = 0.025,
         leftElbowPoleOffset: SIMD3<Float> = SIMD3<Float>(0.35, -0.25, -0.45),
         rightElbowPoleOffset: SIMD3<Float> = SIMD3<Float>(-0.35, -0.25, -0.45),
@@ -122,6 +126,7 @@ public struct VRIKConfiguration: Sendable, Equatable {
         self.shoulderFollowWeight = shoulderFollowWeight
         self.maxShoulderAngle = maxShoulderAngle
         self.forearmTwistWeight = forearmTwistWeight
+        self.maxWristSwingAngle = maxWristSwingAngle
         self.softReachMargin = softReachMargin
         self.leftElbowPoleOffset = leftElbowPoleOffset
         self.rightElbowPoleOffset = rightElbowPoleOffset

@@ -437,4 +437,85 @@ struct VRIKSolverTests {
         #expect(shoulderOverhead.angle > 0.05)
         #expect(shoulderOverhead.angle <= solver.configuration.maxShoulderAngle + 1e-3)
     }
+
+    @Test func proceduralFootTargetsKeepFeetLevelDuringCrouch() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+
+        let crouchTargets = VRIKTargets(
+            head: VRIKTarget(position: SIMD3<Float>(0, 1.15, 0.05))
+        )
+        for _ in 0..<10 {
+            solver.solve(pose: &pose, targets: crouchTargets, deltaTime: 1.0 / 60.0)
+        }
+
+        // Feet should remain level with the floor (aligned to bodyYaw = 0) instead of inheriting lower-leg pitch.
+        let leftFootRot = pose.modelRotation(of: .leftFoot)!
+        let rightFootRot = pose.modelRotation(of: .rightFoot)!
+        let leftUp = leftFootRot.act(SIMD3<Float>(0, 1, 0))
+        let rightUp = rightFootRot.act(SIMD3<Float>(0, 1, 0))
+        #expect(leftUp.y > 0.99)
+        #expect(rightUp.y > 0.99)
+    }
+
+    @Test func shoulderAttenuatesDownwardPullWhenArmHangsAtSide() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+
+        let relaxedTargets = VRIKTargets(
+            head: VRIKTarget(position: SIMD3<Float>(0, 1.55, 0)),
+            leftHand: VRIKTarget(position: SIMD3<Float>(0.22, 0.80, 0.04))
+        )
+        solver.solve(pose: &pose, targets: relaxedTargets, deltaTime: 1.0 / 60.0)
+        let relaxedAngle = pose.localTransforms[pose.nodeIndex(for: .leftShoulder)!].rotation.angle
+
+        let overheadTargets = VRIKTargets(
+            head: VRIKTarget(position: SIMD3<Float>(0, 1.55, 0)),
+            leftHand: VRIKTarget(position: SIMD3<Float>(0.22, 1.95, 0.12))
+        )
+        solver.solve(pose: &pose, targets: overheadTargets, deltaTime: 1.0 / 60.0)
+        let overheadAngle = pose.localTransforms[pose.nodeIndex(for: .leftShoulder)!].rotation.angle
+
+        #expect(relaxedAngle < overheadAngle)
+    }
+
+    @Test func elbowDropsNaturallyForForwardSelfiePose() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+
+        let selfieTargets = VRIKTargets(
+            head: VRIKTarget(position: SIMD3<Float>(0, 1.55, 0)),
+            rightHand: VRIKTarget(position: SIMD3<Float>(-0.26, 1.58, 0.42))
+        )
+        solver.solve(pose: &pose, targets: selfieTargets, deltaTime: 1.0 / 60.0)
+
+        let elbow = pose.modelPosition(of: .rightLowerArm)!
+        let hand = pose.modelPosition(of: .rightHand)!
+        // Forearm angles upward toward the phone; elbow stays naturally below the hand.
+        #expect(elbow.y < hand.y - 0.08)
+    }
+
+    @Test func wristSwingClampsExtremeHandRotation() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+        solver.configuration.maxWristSwingAngle = 1.0 // ~57 deg
+
+        // Arm extended straight along +X; request a 135-deg wrist bend around +Z.
+        let extremeRot = VRIKQuaternion(angle: 2.35, axis: SIMD3<Float>(0, 0, 1))
+        let targets = VRIKTargets(
+            head: VRIKTarget(position: SIMD3<Float>(0, 1.55, 0)),
+            leftHand: VRIKTarget(
+                position: pose.restModelPosition(of: .leftHand)!,
+                rotation: extremeRot
+            )
+        )
+        solver.solve(pose: &pose, targets: targets, deltaTime: 1.0 / 60.0)
+
+        let lowerRot = pose.modelRotation(of: .leftLowerArm)!
+        let handRot = pose.modelRotation(of: .leftHand)!
+        let relative = (handRot * lowerRot.inverse).normalized
+        let forearmAxis = vrikNormalize(pose.modelPosition(of: .leftHand)! - pose.modelPosition(of: .leftLowerArm)!)
+        let (swing, _) = relative.swingTwist(around: forearmAxis)
+        #expect(swing.angle <= solver.configuration.maxWristSwingAngle + 0.05)
+    }
 }
