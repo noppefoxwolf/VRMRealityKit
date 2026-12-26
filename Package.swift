@@ -97,7 +97,8 @@ let package = Package(
         ),
         .testTarget(
             name: "VRMRealityKitTests",
-            dependencies: ["VRMRealityKit", "VRMCore", "VRMGLTF"]
+            dependencies: ["VRMRealityKit", "VRMCore", "VRMGLTF"],
+            exclude: ["__Snapshots__"]
         ),
     ]
 )
