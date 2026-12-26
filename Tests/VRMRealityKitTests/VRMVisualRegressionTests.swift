@@ -3,7 +3,9 @@ import AppKit
 import CoreGraphics
 import Foundation
 import RealityKit
+import simd
 import Testing
+import VRMCore
 @testable import VRMRealityKit
 
 @Suite("VRM Visual Regression Tests", .serialized)
@@ -188,6 +190,93 @@ struct VRMVisualRegressionTests {
         try assertSnapshot(image, named: "seedSan_firstPerson_mtoon")
     }
 
+    @Test("Seed-san humanoid pose: normalized bone rotations & skinning (MToon)")
+    @MainActor
+    func seedSanPoseWaveMToon() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            cameraPos: SIMD3<Float>(0, 1.05, 2.3),
+            cameraTarget: SIMD3<Float>(0, 0.95, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        ) { avatar in
+            avatar.vrmHumanoidPose?[normalized: .spine] = simd_quatf(angle: 0.12, axis: SIMD3<Float>(0, 1, 0))
+            avatar.vrmHumanoidPose?[normalized: .head] = simd_quatf(angle: -0.18, axis: SIMD3<Float>(0, 0, 1))
+            avatar.vrmHumanoidPose?[normalized: .leftUpperArm] = simd_quatf(angle: -1.1, axis: SIMD3<Float>(0, 0, 1))
+            avatar.vrmHumanoidPose?[normalized: .rightUpperArm] = simd_quatf(angle: 0.9, axis: SIMD3<Float>(0, 0, 1))
+            avatar.vrmHumanoidPose?[normalized: .rightLowerArm] = simd_quatf(angle: 1.0, axis: SIMD3<Float>(0, 1, 0))
+            avatar.vrmHumanoidPose?[normalized: .leftUpperLeg] = simd_quatf(angle: -0.25, axis: SIMD3<Float>(1, 0, 0))
+            avatar.vrmHumanoidPose?[normalized: .leftLowerLeg] = simd_quatf(angle: 0.45, axis: SIMD3<Float>(1, 0, 0))
+        }
+        try assertSnapshot(image, named: "seedSan_pose_wave_mtoon")
+    }
+
+    @Test("Seed-san SpringBone: deterministic wind deflection (MToon, back view)")
+    @MainActor
+    func seedSanSpringBoneWindMToon() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            updateMode: .manual,
+            cameraPos: SIMD3<Float>(0, 1.25, -1.35),
+            cameraTarget: SIMD3<Float>(0, 1.15, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        ) { avatar in
+            avatar.vrmSpringBone?.externalForce = SIMD3<Float>(2.5, 0.0, 0.0)
+            for _ in 0..<30 {
+                avatar.updateVRM(deltaTime: 1.0 / 60.0)
+            }
+        }
+        try assertSnapshot(image, named: "seedSan_springBone_wind_mtoon")
+    }
+
+    @Test("Seed-san back expression: angry textureTransform on robo_face (MToon)")
+    @MainActor
+    func seedSanBackExpressionAngryMToon() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            cameraPos: SIMD3<Float>(0, 1.15, -1.05),
+            cameraTarget: SIMD3<Float>(0, 1.10, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        ) { avatar in
+            avatar.vrmExpressions?[.angry] = 1.0
+        }
+        try assertSnapshot(image, named: "seedSan_back_expression_angry_mtoon")
+    }
+
+    @Test("Seed-san lighting: manual warm side light shading ramp (MToon)")
+    @MainActor
+    func seedSanLightingSideWarmMToon() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            cameraPos: SIMD3<Float>(0, 1.48, 0.55),
+            cameraTarget: SIMD3<Float>(0, 1.46, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        ) { avatar in
+            avatar.vrmLighting?.tracksSceneDirectionalLight = false
+            avatar.vrmLighting?.lightDirection = simd_normalize(SIMD3<Float>(-1.0, 0.2, 0.2))
+            avatar.vrmLighting?.lightColor = SIMD3<Float>(1.0, 0.72, 0.45)
+            avatar.vrmLighting?.lightIntensity = 1.15
+        }
+        try assertSnapshot(image, named: "seedSan_lighting_sideWarm_mtoon")
+    }
+
+    @Test("Seed-san outline disabled (MToon)")
+    @MainActor
+    func seedSanNoOutlineMToon() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            isOutlineEnabled: false,
+            cameraPos: SIMD3<Float>(0, 1.48, 0.55),
+            cameraTarget: SIMD3<Float>(0, 1.46, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        )
+        try assertSnapshot(image, named: "seedSan_noOutline_mtoon")
+    }
+
     // MARK: - Shared Offscreen Renderer
 
     @MainActor
@@ -234,6 +323,8 @@ struct VRMVisualRegressionTests {
     private func renderSeedSan(
         materialMode: VRMConfiguration.MaterialMode,
         viewMode: VRMComponent.ViewMode = .thirdPerson,
+        updateMode: VRMComponent.UpdateMode = .automatic,
+        isOutlineEnabled: Bool = true,
         cameraPos: SIMD3<Float>,
         cameraTarget: SIMD3<Float>,
         opacity: Float?,
@@ -251,6 +342,8 @@ struct VRMVisualRegressionTests {
         var config = VRMConfiguration.default
         config.materialMode = materialMode
         config.viewMode = viewMode
+        config.updateMode = updateMode
+        config.isOutlineEnabled = isOutlineEnabled
         let avatar = try await Entity.loadVRM(contentsOf: Self.seedSanURL, configuration: config)
         if let opacity {
             avatar.components.set(OpacityComponent(opacity: opacity))
