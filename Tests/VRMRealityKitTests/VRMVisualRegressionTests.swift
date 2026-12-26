@@ -116,6 +116,78 @@ struct VRMVisualRegressionTests {
         try assertSnapshot(image, named: "seedSan_face_pbr_opacity05")
     }
 
+    @Test("Seed-san back view: glass, emissive, matcap, outline (MToon, opacity 1.0)")
+    @MainActor
+    func seedSanBackMToonOpaque() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            cameraPos: SIMD3<Float>(0, 1.25, -1.35),
+            cameraTarget: SIMD3<Float>(0, 1.15, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        )
+        try assertSnapshot(image, named: "seedSan_back_mtoon_opaque")
+    }
+
+    @Test("Seed-san expression: happy morph + textureTransform (MToon)")
+    @MainActor
+    func seedSanExpressionHappyMToon() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            cameraPos: SIMD3<Float>(0, 1.48, 0.55),
+            cameraTarget: SIMD3<Float>(0, 1.46, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        ) { avatar in
+            avatar.vrmExpressions?[.happy] = 1.0
+        }
+        try assertSnapshot(image, named: "seedSan_expression_happy_mtoon")
+    }
+
+    @Test("Seed-san expression: blink morph (MToon)")
+    @MainActor
+    func seedSanExpressionBlinkMToon() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            cameraPos: SIMD3<Float>(0, 1.48, 0.55),
+            cameraTarget: SIMD3<Float>(0, 1.46, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        ) { avatar in
+            avatar.vrmExpressions?[.blink] = 1.0
+        }
+        try assertSnapshot(image, named: "seedSan_expression_blink_mtoon")
+    }
+
+    @Test("Seed-san lookAt: expression-based eye gaze (MToon)")
+    @MainActor
+    func seedSanLookAtMToon() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            cameraPos: SIMD3<Float>(0, 1.48, 0.55),
+            cameraTarget: SIMD3<Float>(0, 1.46, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        ) { avatar in
+            avatar.vrmLookAt?.target = .worldPosition(SIMD3<Float>(0.8, 1.48, 0.55))
+        }
+        try assertSnapshot(image, named: "seedSan_lookAt_mtoon")
+    }
+
+    @Test("Seed-san firstPerson viewMode hides thirdPersonOnly head/hair (MToon)")
+    @MainActor
+    func seedSanFirstPersonMToon() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            viewMode: .firstPerson,
+            cameraPos: SIMD3<Float>(0, 1.0, 2.3),
+            cameraTarget: SIMD3<Float>(0, 0.9, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        )
+        try assertSnapshot(image, named: "seedSan_firstPerson_mtoon")
+    }
+
     // MARK: - Shared Offscreen Renderer
 
     @MainActor
@@ -161,10 +233,12 @@ struct VRMVisualRegressionTests {
     @MainActor
     private func renderSeedSan(
         materialMode: VRMConfiguration.MaterialMode,
+        viewMode: VRMComponent.ViewMode = .thirdPerson,
         cameraPos: SIMD3<Float>,
         cameraTarget: SIMD3<Float>,
         opacity: Float?,
-        addDepthReferenceObjects: Bool
+        addDepthReferenceObjects: Bool,
+        configureAvatar: ((Entity) -> Void)? = nil
     ) async throws -> CGImage {
         let renderer = Renderer.shared
         renderer.camera.position = cameraPos
@@ -176,10 +250,12 @@ struct VRMVisualRegressionTests {
 
         var config = VRMConfiguration.default
         config.materialMode = materialMode
+        config.viewMode = viewMode
         let avatar = try await Entity.loadVRM(contentsOf: Self.seedSanURL, configuration: config)
         if let opacity {
             avatar.components.set(OpacityComponent(opacity: opacity))
         }
+        configureAvatar?(avatar)
         stage.addChild(avatar)
 
         if addDepthReferenceObjects {
