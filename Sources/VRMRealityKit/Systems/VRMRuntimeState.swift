@@ -34,6 +34,7 @@ final class VRMRuntimeState {
     private var forceReapplyMaterialOverrides = false
     private var hasSyncedInitialRootTransform = false
     private var lastAppliedLighting: VRMResolvedLighting?
+    private var lastAppliedOpacity: Float = 1.0
     var debugRootEntity: Entity?
     var debugSphereMesh: MeshResource?
     var debugJointEntities: [ModelEntity] = []
@@ -296,6 +297,7 @@ final class VRMRuntimeState {
         syncSkinnedPoses()
         syncMorphTargets(frame.expressionEvaluation.morphWeights)
         syncLighting(for: entity, sceneDirectionalLight: sceneDirectionalLight)
+        syncOpacity(for: entity)
         syncExpressionMaterialOverrides(frame.expressionEvaluation)
         syncDebugVisualization(for: entity)
     }
@@ -542,7 +544,8 @@ final class VRMRuntimeState {
                         to: updated[slotIdx],
                         baseMaterial: document.materials[matIdx],
                         textures: textures,
-                        isOutline: isOutline
+                        isOutline: isOutline,
+                        ditherOpacity: lastAppliedOpacity
                     )
                     changed = true
                 }
@@ -552,7 +555,8 @@ final class VRMRuntimeState {
                         to: updated[slotIdx],
                         baseMaterial: document.materials[matIdx],
                         lightDirection: lightDir,
-                        lightColor: lightCol
+                        lightColor: lightCol,
+                        ditherOpacity: lastAppliedOpacity
                     )
                     changed = true
                 }
@@ -607,7 +611,49 @@ final class VRMRuntimeState {
                     direction: resolved.direction,
                     color: resolved.color,
                     baseMaterial: document.materials[matIdx],
+                    ditherOpacity: lastAppliedOpacity,
                     to: updatedBase[slotIdx]
+                )
+                changed = true
+            }
+            if changed {
+                materialBindings[i].baseMaterials = updatedBase
+                if hasActiveMaterialOverrides {
+                    forceReapplyMaterialOverrides = true
+                } else if var modelComp = materialBindings[i].entity.components[ModelComponent.self] {
+                    modelComp.materials = updatedBase
+                    materialBindings[i].entity.components.set(modelComp)
+                }
+            }
+        }
+        #endif
+    }
+
+    private func syncOpacity(for entity: Entity) {
+        #if !os(visionOS) && canImport(Metal)
+        let targetOpacity = min(max(entity.components[VRMOpacityComponent.self]?.opacity ?? 1.0, 0.0), 1.0)
+        guard abs(targetOpacity - lastAppliedOpacity) > 1e-4 else { return }
+        lastAppliedOpacity = targetOpacity
+
+        let lightDir = lastAppliedLighting?.direction ?? VRMLightingComponent.defaultLightDirection
+        let lightCol = lastAppliedLighting?.color ?? SIMD3<Float>(1, 1, 1)
+
+        for i in materialBindings.indices {
+            var updatedBase = materialBindings[i].baseMaterials
+            let originals = materialBindings[i].originalBaseMaterials
+            var changed = false
+            for (slotIdx, matIdx) in materialBindings[i].materialIndices.enumerated() {
+                guard slotIdx < updatedBase.count,
+                      slotIdx < originals.count,
+                      matIdx >= 0, matIdx < document.materials.count
+                else { continue }
+                updatedBase[slotIdx] = VRMMaterialRuntimeUpdater.applyDitherOpacity(
+                    targetOpacity,
+                    baseMaterial: document.materials[matIdx],
+                    originalMaterial: originals[slotIdx],
+                    currentMaterial: updatedBase[slotIdx],
+                    lightDirection: lightDir,
+                    lightColor: lightCol
                 )
                 changed = true
             }

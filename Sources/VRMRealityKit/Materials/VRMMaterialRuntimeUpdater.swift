@@ -3,6 +3,9 @@ import Foundation
 import RealityKit
 import simd
 import VRMCore
+#if !os(visionOS) && canImport(Metal)
+import Metal
+#endif
 
 /// Applies runtime Expression material color & texture transform overrides onto RealityKit `Material`s.
 @MainActor
@@ -75,7 +78,8 @@ enum VRMMaterialRuntimeUpdater {
         to material: any Material,
         baseMaterial: VRMMaterial,
         textures: VRMTextureCache? = nil,
-        isOutline: Bool = false
+        isOutline: Bool = false,
+        ditherOpacity: Float = 1.0
     ) -> any Material {
         let baseColor: SIMD4<Float>
         let baseEmissive: SIMD3<Float>
@@ -161,7 +165,7 @@ enum VRMMaterialRuntimeUpdater {
                 let updatedColor = baseColor + colorDelta
                 custom.baseColor.tint = VRMMaterialHelpers.colorFromSIMD4(updatedColor)
                 if let mtoon = mtoonRef {
-                    VRMMaterialHelpers.applyMToonControl(for: mtoon, baseAlpha: updatedColor.w, to: &custom)
+                    VRMMaterialHelpers.applyMToonControl(for: mtoon, baseAlpha: updatedColor.w, ditherOpacity: ditherOpacity, to: &custom)
                 }
             }
             if hasEmissive {
@@ -232,7 +236,8 @@ enum VRMMaterialRuntimeUpdater {
         to material: any Material,
         baseMaterial: VRMMaterial,
         lightDirection: SIMD3<Float> = VRMLightingComponent.defaultLightDirection,
-        lightColor: SIMD3<Float> = SIMD3<Float>(1, 1, 1)
+        lightColor: SIMD3<Float> = SIMD3<Float>(1, 1, 1),
+        ditherOpacity: Float = 1.0
     ) -> any Material {
         let baseScale: SIMD2<Float>
         let baseOffset: SIMD2<Float>
@@ -267,18 +272,27 @@ enum VRMMaterialRuntimeUpdater {
 
         #if !os(visionOS) && canImport(Metal)
         if var custom = material as? CustomMaterial {
-            VRMMaterialHelpers.applyMToonControl(
-                direction: lightDirection,
-                color: lightColor,
-                uvScale: composedScale,
-                uvOffset: composedOffset,
-                baseAlpha: baseAlpha,
-                isOpaque: isOpaque,
-                normalScale: normalScale,
-                emissiveStrength: emissiveStrength,
-                rimLightingMix: rimLightingMix,
-                to: &custom
-            )
+            if case .mtoon = baseMaterial {
+                VRMMaterialHelpers.applyMToonControl(
+                    direction: lightDirection,
+                    color: lightColor,
+                    uvScale: composedScale,
+                    uvOffset: composedOffset,
+                    baseAlpha: baseAlpha,
+                    isOpaque: isOpaque,
+                    normalScale: normalScale,
+                    emissiveStrength: emissiveStrength,
+                    rimLightingMix: rimLightingMix,
+                    ditherOpacity: ditherOpacity,
+                    to: &custom
+                )
+            } else {
+                custom.textureCoordinateTransform = VRMMaterialHelpers.makeTextureCoordinateTransform(
+                    offset: composedOffset,
+                    scale: composedScale,
+                    rotation: baseRotation
+                )
+            }
             return custom
         }
         #endif
@@ -300,17 +314,63 @@ enum VRMMaterialRuntimeUpdater {
     }
 
     #if !os(visionOS) && canImport(Metal)
+    private static let ditherSurfaceShader: CustomMaterial.SurfaceShader? = {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let library = try? device.makeDefaultLibrary(bundle: Bundle.module)
+        else { return nil }
+        return CustomMaterial.SurfaceShader(named: "vrmDitherSurfaceShader", in: library)
+    }()
+
     static func applyMToonLighting(
         direction: SIMD3<Float>,
         color: SIMD3<Float>,
         baseMaterial: VRMMaterial,
+        ditherOpacity: Float = 1.0,
         to material: any Material
     ) -> any Material {
         guard var custom = material as? CustomMaterial else { return material }
         if case .mtoon(let m) = baseMaterial {
-            VRMMaterialHelpers.applyMToonControl(for: m, direction: direction, color: color, to: &custom)
+            VRMMaterialHelpers.applyMToonControl(for: m, direction: direction, color: color, ditherOpacity: ditherOpacity, to: &custom)
         }
         return custom
+    }
+
+    static func applyDitherOpacity(
+        _ opacity: Float,
+        baseMaterial: VRMMaterial,
+        originalMaterial: any Material,
+        currentMaterial: any Material,
+        lightDirection: SIMD3<Float> = VRMLightingComponent.defaultLightDirection,
+        lightColor: SIMD3<Float> = SIMD3<Float>(1, 1, 1)
+    ) -> any Material {
+        let clamped = min(max(opacity, 0.0), 1.0)
+        if case .mtoon(let m) = baseMaterial {
+            guard var custom = currentMaterial as? CustomMaterial else { return currentMaterial }
+            VRMMaterialHelpers.applyMToonControl(
+                for: m,
+                direction: lightDirection,
+                color: lightColor,
+                ditherOpacity: clamped,
+                to: &custom
+            )
+            return custom
+        }
+
+        // Standard PBR / Unlit: keep the untouched original material at opacity >= 1.0,
+        // and wrap with `vrmDitherSurfaceShader` only while fading (< 1.0).
+        if clamped >= 0.999 {
+            return originalMaterial
+        }
+        if var custom = currentMaterial as? CustomMaterial {
+            custom.custom.value.x = clamped
+            return custom
+        }
+        if let shader = ditherSurfaceShader,
+           var wrapped = try? CustomMaterial(from: originalMaterial, surfaceShader: shader) {
+            wrapped.custom.value = SIMD4<Float>(clamped, 0.0, 0.0, 0.0)
+            return wrapped
+        }
+        return currentMaterial
     }
     #endif
 }

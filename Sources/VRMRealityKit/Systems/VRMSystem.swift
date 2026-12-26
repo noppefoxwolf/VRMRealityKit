@@ -37,6 +37,7 @@ public final class VRMSystem: System {
         VRMHumanoidPoseComponent.registerComponent()
         VRMAnimationComponent.registerComponent()
         VRMLightingComponent.registerComponent()
+        VRMOpacityComponent.registerComponent()
         VRMSpringBoneColliderEntityComponent.registerComponent()
         VRMDebugVisualizationComponent.registerComponent()
         VRMRuntimeComponent.registerComponent()

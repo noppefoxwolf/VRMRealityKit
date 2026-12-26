@@ -85,7 +85,8 @@ enum VRMMaterialHelpers {
         isOpaque: Bool,
         normalScale: Float = 1.0,
         emissiveStrength: Float = 1.0,
-        rimLightingMix: Float = 1.0
+        rimLightingMix: Float = 1.0,
+        ditherOpacity: Float = 1.0
     ) -> [UInt8] {
         let len = simd_length(direction)
         let dir = len > 1e-5 ? (direction / len) : VRMLightingComponent.defaultLightDirection
@@ -109,7 +110,7 @@ enum VRMMaterialHelpers {
         // px3: (syLo, oxHi, oxLo)
         // px4: (oyHi, oyLo, baseAlpha)
         // px5: (isOpaque, normalScale/4, emissiveStrength/16)
-        // px6: (rimLightingMix, 0, 0)
+        // px6: (rimLightingMix, ditherOpacity, 0)
         return [
             toByte(dir.x * 0.5 + 0.5), toByte(dir.y * 0.5 + 0.5), toByte(dir.z * 0.5 + 0.5), 255,
             toByte(color.x * 0.5), toByte(color.y * 0.5), toByte(color.z * 0.5), 255,
@@ -117,7 +118,7 @@ enum VRMMaterialHelpers {
             syLo, oxHi, oxLo, 255,
             oyHi, oyLo, toByte(baseAlpha), 255,
             isOpaque ? 255 : 0, toByte(normalScale * 0.25), toByte(emissiveStrength / 16.0), 255,
-            toByte(rimLightingMix), 0, 0, 255,
+            toByte(rimLightingMix), toByte(ditherOpacity), 0, 255,
         ]
     }
 
@@ -130,7 +131,8 @@ enum VRMMaterialHelpers {
         isOpaque: Bool,
         normalScale: Float = 1.0,
         emissiveStrength: Float = 1.0,
-        rimLightingMix: Float = 1.0
+        rimLightingMix: Float = 1.0,
+        ditherOpacity: Float = 1.0
     ) -> TextureResource? {
         let bytes = encodeMToonControlBytes(
             direction: direction,
@@ -141,7 +143,8 @@ enum VRMMaterialHelpers {
             isOpaque: isOpaque,
             normalScale: normalScale,
             emissiveStrength: emissiveStrength,
-            rimLightingMix: rimLightingMix
+            rimLightingMix: rimLightingMix,
+            ditherOpacity: ditherOpacity
         )
         let width = mtoonControlTextureWidth
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
@@ -169,6 +172,7 @@ enum VRMMaterialHelpers {
         baseAlpha: Float? = nil,
         direction: SIMD3<Float> = VRMLightingComponent.defaultLightDirection,
         color: SIMD3<Float> = SIMD3<Float>(1, 1, 1),
+        ditherOpacity: Float = 1.0,
         to material: inout CustomMaterial
     ) {
         applyMToonControl(
@@ -181,6 +185,7 @@ enum VRMMaterialHelpers {
             normalScale: mtoon.normalTextureScale,
             emissiveStrength: mtoon.emissiveStrength,
             rimLightingMix: mtoon.rimLightingMixFactor,
+            ditherOpacity: ditherOpacity,
             to: &material
         )
     }
@@ -195,6 +200,7 @@ enum VRMMaterialHelpers {
         normalScale: Float = 1.0,
         emissiveStrength: Float = 1.0,
         rimLightingMix: Float = 1.0,
+        ditherOpacity: Float = 1.0,
         to material: inout CustomMaterial
     ) {
         guard let tex = makeMToonControlTexture(
@@ -206,7 +212,8 @@ enum VRMMaterialHelpers {
             isOpaque: isOpaque,
             normalScale: normalScale,
             emissiveStrength: emissiveStrength,
-            rimLightingMix: rimLightingMix
+            rimLightingMix: rimLightingMix,
+            ditherOpacity: ditherOpacity
         ) else { return }
         material.metallic = CustomMaterial.Metallic(
             scale: material.metallic.scale,

@@ -277,6 +277,36 @@ struct VRMVisualRegressionTests {
         try assertSnapshot(image, named: "seedSan_noOutline_mtoon")
     }
 
+    @Test("Seed-san VRMOpacityComponent 0.5 front face (unified MToon+PBR dither)")
+    @MainActor
+    func seedSanVRMOpacity05Front() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            cameraPos: SIMD3<Float>(0, 1.48, 0.55),
+            cameraTarget: SIMD3<Float>(0, 1.46, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        ) { avatar in
+            avatar.vrmOpacity?.opacity = 0.5
+        }
+        try assertSnapshot(image, named: "seedSan_vrmOpacity05_front")
+    }
+
+    @Test("Seed-san VRMOpacityComponent 0.5 back view (unified MToon+PBR dither)")
+    @MainActor
+    func seedSanVRMOpacity05Back() async throws {
+        let image = try await renderSeedSan(
+            materialMode: .automatic,
+            cameraPos: SIMD3<Float>(0, 1.25, -1.35),
+            cameraTarget: SIMD3<Float>(0, 1.15, 0),
+            opacity: nil,
+            addDepthReferenceObjects: false
+        ) { avatar in
+            avatar.vrmOpacity?.opacity = 0.5
+        }
+        try assertSnapshot(image, named: "seedSan_vrmOpacity05_back")
+    }
+
     // MARK: - Shared Offscreen Renderer
 
     @MainActor

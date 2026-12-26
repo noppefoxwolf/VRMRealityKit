@@ -102,7 +102,25 @@ struct VRMMaterialSlotBinding {
     let bucketIndex: Int
     let entity: ModelEntity
     let materialIndices: [Int]
+    let originalBaseMaterials: [any Material]
     var baseMaterials: [any Material]
+
+    init(
+        nodeIndex: Int,
+        role: VRMRenderMeshTagComponent.Role,
+        bucketIndex: Int,
+        entity: ModelEntity,
+        materialIndices: [Int],
+        baseMaterials: [any Material]
+    ) {
+        self.nodeIndex = nodeIndex
+        self.role = role
+        self.bucketIndex = bucketIndex
+        self.entity = entity
+        self.materialIndices = materialIndices
+        self.originalBaseMaterials = baseMaterials
+        self.baseMaterials = baseMaterials
+    }
 }
 
 /// Internal binding controlling non-destructive FirstPerson visibility on a render `ModelEntity`.

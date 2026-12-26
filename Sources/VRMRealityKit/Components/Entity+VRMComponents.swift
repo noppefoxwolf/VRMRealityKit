@@ -47,6 +47,12 @@ public extension Entity {
         set { components[VRMLightingComponent.self] = newValue }
     }
 
+    /// VRM uniform dithered opacity component, if present on this entity.
+    var vrmOpacity: VRMOpacityComponent? {
+        get { components[VRMOpacityComponent.self] }
+        set { components[VRMOpacityComponent.self] = newValue }
+    }
+
     /// Optional SpringBone debug gizmo visualization component, if present on this entity.
     var vrmDebug: VRMDebugVisualizationComponent? {
         get { components[VRMDebugVisualizationComponent.self] }

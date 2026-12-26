@@ -51,6 +51,55 @@ inline float2 mtoonMatcapUV(float3 normal, float3 viewDir) {
     return float2(u, v);
 }
 
+/// Evaluates a 4x4 Bayer ordered dithering threshold in `(0, 1)` for screen-space pixel coordinates.
+inline float mtoonBayer4x4(float2 screenPos) {
+    uint x = uint(screenPos.x) & 3u;
+    uint y = uint(screenPos.y) & 3u;
+    constexpr float bayer[16] = {
+         0.0f / 16.0f,  8.0f / 16.0f,  2.0f / 16.0f, 10.0f / 16.0f,
+        12.0f / 16.0f,  4.0f / 16.0f, 14.0f / 16.0f,  6.0f / 16.0f,
+         3.0f / 16.0f, 11.0f / 16.0f,  1.0f / 16.0f,  9.0f / 16.0f,
+        15.0f / 16.0f,  7.0f / 16.0f, 13.0f / 16.0f,  5.0f / 16.0f
+    };
+    return bayer[y * 4u + x] + (0.5f / 16.0f);
+}
+
+/// Surface shader for PBR / Unlit `CustomMaterial(from:)` that preserves standard material slots
+/// while applying screen-space 4x4 Bayer dithering controlled by `custom.value.x` (`1.0` = opaque, `0.0` = discarded).
+[[visible]]
+void vrmDitherSurfaceShader(realitykit::surface_parameters params) {
+    float ditherOpacity = params.uniforms().custom_parameter().x;
+    if (ditherOpacity < 0.999f) {
+        if (ditherOpacity <= 0.001f || ditherOpacity < mtoonBayer4x4(params.geometry().screen_position().xy)) {
+            discard_fragment();
+        }
+    }
+
+    constexpr sampler texSampler(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
+    float2 uv = params.geometry().uv0();
+    uv.y = 1.0f - uv.y;
+
+    auto mat = params.material_constants();
+    auto tex = params.textures();
+    auto surf = params.surface();
+
+    half4 baseSample = tex.base_color().sample(texSampler, uv);
+    surf.set_base_color(baseSample.rgb * half3(mat.base_color_tint()));
+    surf.set_opacity(baseSample.a * half(mat.opacity_scale()));
+
+    half metallicSample = tex.metallic().sample(texSampler, uv).r;
+    surf.set_metallic(metallicSample * half(mat.metallic_scale()));
+
+    half roughnessSample = tex.roughness().sample(texSampler, uv).r;
+    surf.set_roughness(roughnessSample * half(mat.roughness_scale()));
+
+    half aoSample = tex.ambient_occlusion().sample(texSampler, uv).r;
+    surf.set_ambient_occlusion(aoSample);
+
+    half3 emissiveSample = tex.emissive_color().sample(texSampler, uv).rgb;
+    surf.set_emissive_color(emissiveSample * half3(mat.emissive_color()));
+}
+
 /// VRM 1.0 MToon Surface Shader (`VRMC_materials_mtoon-1.0`).
 ///
 /// Texture slot bindings:
@@ -111,6 +160,13 @@ void mtoonSurfaceShader(realitykit::surface_parameters params) {
     float normalScale   = px5.y * 4.0f;
     float emissiveStr   = max(px5.z * 16.0f, 0.0f);
     float rimLightMix   = clamp(px6.x, 0.0f, 1.0f);
+    float ditherOpacity = px6.y;
+
+    if (ditherOpacity < 0.999f) {
+        if (ditherOpacity <= 0.001f || ditherOpacity < mtoonBayer4x4(params.geometry().screen_position().xy)) {
+            discard_fragment();
+        }
+    }
 
     float2 uvScale = float2(
         ((sxHi * 256.0f + sxLo) / 65536.0f) * 4.0f,
@@ -260,6 +316,14 @@ void mtoonOutlineSurfaceShader(realitykit::surface_parameters params) {
     float3 px3 = round(float3(ctrlTex.read(uint2(3, 0)).rgb) * 255.0f);
     float3 px4 = float3(ctrlTex.read(uint2(4, 0)).rgb);
     float3 px5 = float3(ctrlTex.read(uint2(5, 0)).rgb);
+    float3 px6 = float3(ctrlTex.read(uint2(6, 0)).rgb);
+
+    float ditherOpacity = px6.y;
+    if (ditherOpacity < 0.999f) {
+        if (ditherOpacity <= 0.001f || ditherOpacity < mtoonBayer4x4(params.geometry().screen_position().xy)) {
+            discard_fragment();
+        }
+    }
 
     float ctrlCr    = px1.x;
     float ctrlCg    = px1.y;
