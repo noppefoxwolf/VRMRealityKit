@@ -600,6 +600,7 @@ public extension Entity {
         rootEntity.components.set(VRMHumanoidPoseComponent())
         rootEntity.components.set(VRMAnimationComponent())
         rootEntity.components.set(VRMLightingComponent())
+        rootEntity.components.set(VRMOpacityComponent())
         rootEntity.components.set(VRMDebugVisualizationComponent())
         rootEntity.components.set(VRMRuntimeComponent(state: runtimeState))
 
