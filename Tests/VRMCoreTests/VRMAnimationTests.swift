@@ -122,7 +122,7 @@ struct VRMAnimationTests {
           }
         }
         """
-        let doc = try await VRMLoaderCore.load(data: GLBWriter.write(json: Data(avatarJSON.utf8)))
+        let doc = try await VRMDocument(data: GLBWriter.write(json: Data(avatarJSON.utf8)))
         var pipeline = try VRMUpdatePipeline(document: doc)
 
         var player = VRMAnimationPlayer()

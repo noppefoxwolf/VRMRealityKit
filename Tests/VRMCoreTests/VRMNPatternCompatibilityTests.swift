@@ -77,7 +77,7 @@ struct VRMNPatternCompatibilityTests {
         ]
 
         let glb = GLBWriter.write(json: try JSONSerialization.data(withJSONObject: json), binary: nil)
-        let preview = try await VRMLoaderCore.loadMetadata(data: glb)
+        let preview = try await VRMMetadataPreview(data: glb)
         #expect(preview.version == .vrm0(specVersion: "0.0"))
         #expect(preview.meta.name == "N")
         #expect(preview.meta.authors == ["n"])
@@ -86,7 +86,7 @@ struct VRMNPatternCompatibilityTests {
         #expect(preview.meta.version == nil)
         #expect(preview.meta.thumbnailImageIndex == nil)
 
-        let doc = try await VRMLoaderCore.load(data: glb)
+        let doc = try await VRMDocument(data: glb)
         #expect(doc.version == .vrm0(specVersion: "0.0"))
         #expect(doc.meta.references.isEmpty)
         #expect(doc.meta.contactInformation == nil)
@@ -133,7 +133,7 @@ struct VRMNPatternCompatibilityTests {
         ]
 
         let glb = GLBWriter.write(json: try JSONSerialization.data(withJSONObject: json), binary: nil)
-        let doc = try await VRMLoaderCore.load(data: glb)
+        let doc = try await VRMDocument(data: glb)
 
         // Material should resolve to .mask via _ALPHATEST_ON even without _BlendMode or RenderType
         guard case .mtoon(let mtoon) = doc.materials.first else {

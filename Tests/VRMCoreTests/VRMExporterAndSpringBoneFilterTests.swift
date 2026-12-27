@@ -79,7 +79,7 @@ struct VRMExporterAndSpringBoneFilterTests {
         ]
 
         let glb0 = GLBWriter.write(json: try JSONSerialization.data(withJSONObject: json), binary: bin)
-        let doc0 = try await VRMLoaderCore.load(data: glb0)
+        let doc0 = try await VRMDocument(data: glb0)
         #expect(doc0.requiresVRM0CoordinateConversion == true)
 
         // Verify VRM/UnlitTransparentZWrite migrated to .mtoon with transparentWithZWrite == true (per UniVRM)
@@ -95,7 +95,7 @@ struct VRMExporterAndSpringBoneFilterTests {
 
         // Export to VRM 1.0 and reload
         let glb1 = try VRMExporter.exportVRM1(document: doc0)
-        let doc1 = try await VRMLoaderCore.load(data: glb1)
+        let doc1 = try await VRMDocument(data: glb1)
         #expect(doc1.requiresVRM0CoordinateConversion == false)
 
         // Node translation re-baked: (1, 2, 3) -> (-1, 2, -3)

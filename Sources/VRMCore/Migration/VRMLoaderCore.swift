@@ -1,9 +1,40 @@
 import Foundation
 import VRMGLTF
 
-/// Loads `.vrm` binary data (both VRM 0.x and VRM 1.0) and normalizes it into a unified `VRMDocument`.
-public enum VRMLoaderCore {
-    public static func load(data: Data) async throws -> VRMDocument {
+public extension VRMDocument {
+    /// Asynchronously parses `.vrm` binary data (both VRM 0.x and VRM 1.0) into a normalized `VRMDocument`.
+    @concurrent
+    init(data: Data) async throws {
+        self = try await VRMLoaderCore.load(data: data)
+    }
+
+    /// Asynchronously loads a `.vrm` file from a local URL using memory-mapped I/O when safe.
+    @concurrent
+    init(contentsOf url: URL) async throws {
+        self = try await VRMLoaderCore.load(contentsOf: url)
+    }
+}
+
+public extension VRMMetadataPreview {
+    /// Asynchronously extracts VRM version, metadata, and raw thumbnail image bytes from `.vrm` data
+    /// without building full humanoid, material, expression, constraint, or SpringBone structures.
+    @concurrent
+    init(data: Data) async throws {
+        self = try await VRMLoaderCore.loadMetadata(data: data)
+    }
+
+    /// Asynchronously extracts VRM version, metadata, and raw thumbnail image bytes from a local `.vrm` file URL,
+    /// reading only the GLB JSON chunk and the thumbnail's `bufferView` byte range from disk.
+    @concurrent
+    init(contentsOf url: URL) async throws {
+        self = try await VRMLoaderCore.loadMetadata(contentsOf: url)
+    }
+}
+
+/// Internal loader implementation backing `VRMDocument.init(...)` and `VRMMetadataPreview.init(...)`.
+enum VRMLoaderCore {
+    @concurrent
+    static func load(data: Data) async throws -> VRMDocument {
         try Task.checkCancellation()
         let glb: GLBContainer
         do {
@@ -44,9 +75,10 @@ public enum VRMLoaderCore {
         throw VRMError.missingVRMExtension
     }
 
-    public static func load(contentsOf url: URL) async throws -> VRMDocument {
+    @concurrent
+    static func load(contentsOf url: URL) async throws -> VRMDocument {
         try Task.checkCancellation()
-        let data = try Data(contentsOf: url)
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
         return try await load(data: data)
     }
 
@@ -54,7 +86,8 @@ public enum VRMLoaderCore {
 
     /// Extracts VRM version, metadata, and raw thumbnail image bytes from `.vrm` data
     /// without building full humanoid, material, expression, constraint, or SpringBone structures.
-    public static func loadMetadata(data: Data) async throws -> VRMMetadataPreview {
+    @concurrent
+    static func loadMetadata(data: Data) async throws -> VRMMetadataPreview {
         try Task.checkCancellation()
         let glb: GLBContainer
         do {
@@ -87,7 +120,8 @@ public enum VRMLoaderCore {
 
     /// Extracts VRM version, metadata, and raw thumbnail image bytes from a local `.vrm` file URL,
     /// reading only the GLB JSON chunk and the thumbnail's `bufferView` byte range from disk.
-    public static func loadMetadata(contentsOf url: URL) async throws -> VRMMetadataPreview {
+    @concurrent
+    static func loadMetadata(contentsOf url: URL) async throws -> VRMMetadataPreview {
         try Task.checkCancellation()
         let layout: GLBChunkLayout
         do {

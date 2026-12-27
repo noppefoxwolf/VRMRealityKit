@@ -94,10 +94,8 @@ public extension Entity {
         contentsOf url: URL,
         configuration: VRMConfiguration = .default
     ) async throws -> Entity {
-        let data = try await Task.detached(priority: .userInitiated) {
-            try Data(contentsOf: url)
-        }.value
-        return try await loadVRM(data: data, configuration: configuration)
+        let document = try await VRMDocument(contentsOf: url)
+        return try await loadVRM(document: document, configuration: configuration)
     }
 
     /// Loads a bundled `.vrm` resource by name into a RealityKit `Entity`.
@@ -125,7 +123,7 @@ public extension Entity {
         data: Data,
         configuration: VRMConfiguration = .default
     ) async throws -> Entity {
-        let document = try await VRMLoaderCore.load(data: data)
+        let document = try await VRMDocument(data: data)
         return try await loadVRM(document: document, configuration: configuration)
     }
 

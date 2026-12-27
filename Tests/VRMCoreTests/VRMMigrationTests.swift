@@ -142,7 +142,7 @@ struct VRMMigrationTests {
         }
         """
 
-        let doc = try await VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         #expect(doc.version == .vrm0(specVersion: "0.0"))
         #expect(doc.requiresVRM0CoordinateConversion == true)
         #expect(doc.meta.name == "FoxAvatar")
@@ -244,7 +244,7 @@ struct VRMMigrationTests {
         }
         """
 
-        let doc = try await VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         #expect(doc.version == .vrm1(specVersion: "1.0"))
         #expect(doc.requiresVRM0CoordinateConversion == false)
         #expect(doc.meta.name == "ModernAvatar")
@@ -268,7 +268,7 @@ struct VRMMigrationTests {
     @Test func throwsWhenNeitherVRM0NorVRM1ExtensionPresent() async {
         let json = #"{"asset":{"version":"2.0"}}"#
         await #expect(throws: VRMError.missingVRMExtension) {
-            _ = try await VRMLoaderCore.load(data: makeGLB(json: json))
+            _ = try await VRMDocument(data: makeGLB(json: json))
         }
     }
 
@@ -337,7 +337,7 @@ struct VRMMigrationTests {
         }
         """
 
-        let doc = try await VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         guard doc.materials.count == 3,
               case .mtoon(let skin) = doc.materials[0],
               case .mtoon(let eyeline) = doc.materials[1],
@@ -431,7 +431,7 @@ struct VRMMigrationTests {
         }
         """
 
-        let doc = try await VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         #expect(doc.meta.allowRedistribution == false)
         #expect(doc.meta.allowExcessivelyViolentUsage == false)
         #expect(doc.meta.allowExcessivelySexualUsage == false)
@@ -502,7 +502,7 @@ struct VRMMigrationTests {
         }
         """
 
-        let doc = try await VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         #expect(doc.springBone.springs.count == 2)
         #expect(doc.springBone.springs[0].joints.map(\.node) == [15, 16, 17])
         #expect(doc.springBone.springs[1].joints.map(\.node) == [18])

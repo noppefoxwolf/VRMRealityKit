@@ -149,7 +149,7 @@ struct VRMExtendedParityTests {
         }
         """
         let glb = GLBWriter.write(json: Data(json.utf8))
-        let doc = try await VRMLoaderCore.load(data: glb)
+        let doc = try await VRMDocument(data: glb)
         let report = VRMValidator.validate(doc)
 
         #expect(report.isValid == false)

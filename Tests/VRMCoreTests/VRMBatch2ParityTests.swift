@@ -107,7 +107,7 @@ struct VRMBatch2ParityTests {
           }
         }
         """
-        let doc = try await VRMLoaderCore.load(data: GLBWriter.write(json: Data(json.utf8)))
+        let doc = try await VRMDocument(data: GLBWriter.write(json: Data(json.utf8)))
         #expect(doc.springBone.springs.count == 2)
         let jointLists = doc.springBone.springs.map { $0.joints.map(\.node) }
         #expect(jointLists.contains([1, 2]))

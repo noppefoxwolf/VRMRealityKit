@@ -85,7 +85,7 @@ struct VRMUpdatePipelineTests {
         }
         """
 
-        let doc = try await VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         var pipeline = try VRMUpdatePipeline(document: doc)
 
         // 1. Pose head +60 deg Y

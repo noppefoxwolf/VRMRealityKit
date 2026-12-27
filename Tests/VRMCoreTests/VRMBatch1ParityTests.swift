@@ -100,7 +100,7 @@ struct VRMBatch1ParityTests {
           }
         }
         """
-        let doc = try await VRMLoaderCore.load(data: GLBWriter.write(json: Data(json.utf8)))
+        let doc = try await VRMDocument(data: GLBWriter.write(json: Data(json.utf8)))
         #expect(doc.humanoid.nodeIndex(for: .leftThumbMetacarpal) == 1)
         #expect(doc.humanoid.nodeIndex(for: .leftThumbProximal) == 2)
         #expect(doc.humanoid.nodeIndex(for: .leftThumbDistal) == 3)
@@ -182,7 +182,7 @@ struct VRMBatch1ParityTests {
         }
         """
 
-        let doc = try await VRMLoaderCore.load(data: GLBWriter.write(json: Data(json.utf8)))
+        let doc = try await VRMDocument(data: GLBWriter.write(json: Data(json.utf8)))
         // Issue #11: all 5 previously dropped VRM 1.0 meta fields preserved
         #expect(doc.meta.thirdPartyLicenses == "MIT")
         #expect(doc.meta.allowPoliticalOrReligiousUsage == true)
@@ -208,7 +208,7 @@ struct VRMBatch1ParityTests {
 
         // Export & reload round-trip verifies extensionsUsed + spec-compliant inside: true + all meta fields
         let exported = try VRMExporter.exportVRM1(document: doc)
-        let reloaded = try await VRMLoaderCore.load(data: exported)
+        let reloaded = try await VRMDocument(data: exported)
         #expect(reloaded.gltf.extensionsUsed.contains("VRMC_springBone_extended_collider"))
         #expect(reloaded.meta.thirdPartyLicenses == "MIT")
         #expect(reloaded.meta.allowPoliticalOrReligiousUsage == true)

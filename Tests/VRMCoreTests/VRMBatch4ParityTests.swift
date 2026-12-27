@@ -22,7 +22,7 @@ struct VRMBatch4ParityTests {
         """
         let glb = GLBWriter.write(json: Data(json.utf8))
         await #expect(throws: VRMError.unsupportedRequiredExtensions(["KHR_draco_mesh_compression"])) {
-            _ = try await VRMLoaderCore.load(data: glb)
+            _ = try await VRMDocument(data: glb)
         }
     }
 
@@ -110,7 +110,7 @@ struct VRMBatch4ParityTests {
           }
         }
         """
-        let doc1 = try await VRMLoaderCore.load(data: GLBWriter.write(json: Data(vrm1JSON.utf8)))
+        let doc1 = try await VRMDocument(data: GLBWriter.write(json: Data(vrm1JSON.utf8)))
         if case .pbr(let std) = doc1.materials[0] {
             #expect(std.occlusionTextureIndex == 1)
             #expect(abs(std.occlusionStrength - 0.65) < 1e-5)
@@ -148,7 +148,7 @@ struct VRMBatch4ParityTests {
           }
         }
         """
-        let doc0 = try await VRMLoaderCore.load(data: GLBWriter.write(json: Data(vrm0JSON.utf8)))
+        let doc0 = try await VRMDocument(data: GLBWriter.write(json: Data(vrm0JSON.utf8)))
         let bind = doc0.expressions[.preset(.happy)]?.textureTransformBinds.first
         #expect(bind != nil)
         #expect(abs((bind?.offset.x ?? 0) - 0.1) < 1e-5)
