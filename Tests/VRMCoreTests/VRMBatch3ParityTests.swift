@@ -102,7 +102,7 @@ struct VRMBatch3ParityTests {
         #expect(abs(headYaw - 120.0) < 0.5)
     }
 
-    @Test func animationPlayerStopClearsClipSeekAndLookAtRotationWorks() throws {
+    @Test func animationPlayerStopClearsClipSeekAndLookAtRotationWorks() async throws {
         let avatarJSON = """
         {
           "asset": { "version": "2.0" },
@@ -117,7 +117,7 @@ struct VRMBatch3ParityTests {
           }
         }
         """
-        let doc = try VRMLoaderCore.load(data: GLBWriter.write(json: Data(avatarJSON.utf8)))
+        let doc = try await VRMDocument(data: GLBWriter.write(json: Data(avatarJSON.utf8)))
         var pipeline = try VRMUpdatePipeline(document: doc)
 
         let lookLeftRot = VRMQuaternion(angle: .pi / 6, axis: SIMD3<Float>(0, 1, 0))

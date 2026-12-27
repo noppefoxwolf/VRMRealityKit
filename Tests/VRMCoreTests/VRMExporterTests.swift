@@ -5,7 +5,7 @@ import Testing
 
 @Suite("VRMExporter Round-Trip Tests")
 struct VRMExporterTests {
-    @Test func exportsVRMDocumentToValidVRM1GLBAndRoundTrips() throws {
+    @Test func exportsVRMDocumentToValidVRM1GLBAndRoundTrips() async throws {
         // Start with a VRM 0.x document, migrate to VRMDocument, export as VRM 1.0, and reload!
         let vrm0JSON = """
         {
@@ -53,11 +53,11 @@ struct VRMExporterTests {
         }
         """
 
-        let loadedVRM0 = try VRMLoaderCore.load(data: GLBWriter.write(json: Data(vrm0JSON.utf8)))
+        let loadedVRM0 = try await VRMDocument(data: GLBWriter.write(json: Data(vrm0JSON.utf8)))
         #expect(loadedVRM0.version.isVRM0 == true)
 
         let exportedBytes = try VRMExporter.exportVRM1(document: loadedVRM0)
-        let reloaded = try VRMLoaderCore.load(data: exportedBytes)
+        let reloaded = try await VRMDocument(data: exportedBytes)
 
         #expect(reloaded.version == .vrm1(specVersion: "1.0"))
         #expect(reloaded.requiresVRM0CoordinateConversion == false)
@@ -75,7 +75,7 @@ struct VRMExporterTests {
     }
 
     @Test("VRMExporter.exportVRM1 does not double-flip shared sparse, tangent, or IBM buffer regions")
-    func testSharedBufferDoubleFlipPrevention() throws {
+    func testSharedBufferDoubleFlipPrevention() async throws {
         var bin = Data()
         func appendFloats(_ values: [Float]) {
             for v in values {
@@ -167,9 +167,9 @@ struct VRMExporterTests {
         ]
 
         let glb0 = GLBWriter.write(json: try JSONSerialization.data(withJSONObject: json), binary: bin)
-        let doc0 = try VRMLoaderCore.load(data: glb0)
+        let doc0 = try await VRMDocument(data: glb0)
         let glb1 = try VRMExporter.exportVRM1(document: doc0)
-        let doc1 = try VRMLoaderCore.load(data: glb1)
+        let doc1 = try await VRMDocument(data: glb1)
 
         // Base position[0] flipped once: (1, 2, 3) -> (-1, 2, -3);
         // glTF 2.0 sparse accessor replaces index 1 with sparse value (0.5, 1.0, -2.5) flipped once -> (-0.5, 1.0, 2.5)

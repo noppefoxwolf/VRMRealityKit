@@ -7,7 +7,7 @@ import Testing
 struct VRMNPatternCompatibilityTests {
 
     @Test("Normalizes empty VRM 0.x specVersion and metadata strings, and handles firstPersonBone -1 and optional firstPersonFlag")
-    func testVRM0EmptySpecVersionMetaAndFirstPersonEdgeCases() throws {
+    func testVRM0EmptySpecVersionMetaAndFirstPersonEdgeCases() async throws {
         let json: [String: Any] = [
             "asset": ["version": "2.0", "generator": "UniGLTF-1.28"],
             "nodes": [
@@ -77,7 +77,7 @@ struct VRMNPatternCompatibilityTests {
         ]
 
         let glb = GLBWriter.write(json: try JSONSerialization.data(withJSONObject: json), binary: nil)
-        let preview = try VRMLoaderCore.loadMetadata(data: glb)
+        let preview = try await VRMMetadataPreview(data: glb)
         #expect(preview.version == .vrm0(specVersion: "0.0"))
         #expect(preview.meta.name == "N")
         #expect(preview.meta.authors == ["n"])
@@ -86,7 +86,7 @@ struct VRMNPatternCompatibilityTests {
         #expect(preview.meta.version == nil)
         #expect(preview.meta.thumbnailImageIndex == nil)
 
-        let doc = try VRMLoaderCore.load(data: glb)
+        let doc = try await VRMDocument(data: glb)
         #expect(doc.version == .vrm0(specVersion: "0.0"))
         #expect(doc.meta.references.isEmpty)
         #expect(doc.meta.contactInformation == nil)
@@ -96,7 +96,7 @@ struct VRMNPatternCompatibilityTests {
     }
 
     @Test("Migrates VRM 0.x MToon _ALPHATEST_ON keywordMap fallback and preserves non-joint ancestor offset in VRMNodeGraph")
-    func testMToonKeywordFallbackAndNonJointAncestorOffset() throws {
+    func testMToonKeywordFallbackAndNonJointAncestorOffset() async throws {
         let json: [String: Any] = [
             "asset": ["version": "2.0"],
             "scenes": [["nodes": [0, 1]]],
@@ -133,7 +133,7 @@ struct VRMNPatternCompatibilityTests {
         ]
 
         let glb = GLBWriter.write(json: try JSONSerialization.data(withJSONObject: json), binary: nil)
-        let doc = try VRMLoaderCore.load(data: glb)
+        let doc = try await VRMDocument(data: glb)
 
         // Material should resolve to .mask via _ALPHATEST_ON even without _BlendMode or RenderType
         guard case .mtoon(let mtoon) = doc.materials.first else {

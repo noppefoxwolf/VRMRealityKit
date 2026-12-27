@@ -134,7 +134,7 @@ struct VRMExtendedParityTests {
         #expect(distFromCenter <= 0.24)
     }
 
-    @Test func validatorReportsMissingRequiredHumanoidBones() throws {
+    @Test func validatorReportsMissingRequiredHumanoidBones() async throws {
         let json = """
         {
           "asset": { "version": "2.0" },
@@ -149,7 +149,7 @@ struct VRMExtendedParityTests {
         }
         """
         let glb = GLBWriter.write(json: Data(json.utf8))
-        let doc = try VRMLoaderCore.load(data: glb)
+        let doc = try await VRMDocument(data: glb)
         let report = VRMValidator.validate(doc)
 
         #expect(report.isValid == false)

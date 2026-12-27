@@ -22,7 +22,7 @@ struct VRMMigrationTests {
         return out
     }
 
-    @Test func migratesVRM0DocumentToUnifiedVRM1Semantics() throws {
+    @Test func migratesVRM0DocumentToUnifiedVRM1Semantics() async throws {
         let json = """
         {
           "asset": { "version": "2.0" },
@@ -142,7 +142,7 @@ struct VRMMigrationTests {
         }
         """
 
-        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         #expect(doc.version == .vrm0(specVersion: "0.0"))
         #expect(doc.requiresVRM0CoordinateConversion == true)
         #expect(doc.meta.name == "FoxAvatar")
@@ -192,7 +192,7 @@ struct VRMMigrationTests {
         }
     }
 
-    @Test func loadsVRM1DocumentDirectlyWithoutCoordinateFlip() throws {
+    @Test func loadsVRM1DocumentDirectlyWithoutCoordinateFlip() async throws {
         let json = """
         {
           "asset": { "version": "2.0" },
@@ -244,7 +244,7 @@ struct VRMMigrationTests {
         }
         """
 
-        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         #expect(doc.version == .vrm1(specVersion: "1.0"))
         #expect(doc.requiresVRM0CoordinateConversion == false)
         #expect(doc.meta.name == "ModernAvatar")
@@ -265,14 +265,14 @@ struct VRMMigrationTests {
         }
     }
 
-    @Test func throwsWhenNeitherVRM0NorVRM1ExtensionPresent() {
+    @Test func throwsWhenNeitherVRM0NorVRM1ExtensionPresent() async {
         let json = #"{"asset":{"version":"2.0"}}"#
-        #expect(throws: VRMError.missingVRMExtension) {
-            _ = try VRMLoaderCore.load(data: makeGLB(json: json))
+        await #expect(throws: VRMError.missingVRMExtension) {
+            _ = try await VRMDocument(data: makeGLB(json: json))
         }
     }
 
-    @Test func migratesVRM0MaterialMainTexOrderColorsShadeFallbackAndRenderQueues() throws {
+    @Test func migratesVRM0MaterialMainTexOrderColorsShadeFallbackAndRenderQueues() async throws {
         let json = """
         {
           "asset": { "version": "2.0" },
@@ -337,7 +337,7 @@ struct VRMMigrationTests {
         }
         """
 
-        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         guard doc.materials.count == 3,
               case .mtoon(let skin) = doc.materials[0],
               case .mtoon(let eyeline) = doc.materials[1],
@@ -366,7 +366,7 @@ struct VRMMigrationTests {
         #expect(eyelash.renderQueueOffsetNumber == 0)
     }
 
-    @Test func migratesVRM0UnlitCutoutTransparentAndZWriteMaterials() throws {
+    @Test func migratesVRM0UnlitCutoutTransparentAndZWriteMaterials() async throws {
         // Mirrors UniVRM10 MigrationTests.MigrateMaterials / UnlitTransparentZWrite migration
         let json = """
         {
@@ -431,7 +431,7 @@ struct VRMMigrationTests {
         }
         """
 
-        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         #expect(doc.meta.allowRedistribution == false)
         #expect(doc.meta.allowExcessivelyViolentUsage == false)
         #expect(doc.meta.allowExcessivelySexualUsage == false)
@@ -452,7 +452,7 @@ struct VRMMigrationTests {
         #expect(zwrite.transparentWithZWrite == true)
     }
 
-    @Test func vrm0SpringBoneDeduplicatesAncestorDescendantAndOverlappingBoneGroups() throws {
+    @Test func vrm0SpringBoneDeduplicatesAncestorDescendantAndOverlappingBoneGroups() async throws {
         let json = """
         {
           "asset": { "version": "2.0" },
@@ -502,7 +502,7 @@ struct VRMMigrationTests {
         }
         """
 
-        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMDocument(data: makeGLB(json: json))
         #expect(doc.springBone.springs.count == 2)
         #expect(doc.springBone.springs[0].joints.map(\.node) == [15, 16, 17])
         #expect(doc.springBone.springs[1].joints.map(\.node) == [18])
