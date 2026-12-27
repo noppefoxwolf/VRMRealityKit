@@ -99,10 +99,10 @@ struct VRMMetadataAndValidatorTests {
     }
 
     @Test("loadMetadata(data:) and loadMetadata(contentsOf:) extract meta and thumbnail bytes")
-    func testLoadMetadataDataAndFileURL() throws {
+    func testLoadMetadataDataAndFileURL() async throws {
         let glb = try makeValidVRM1GLB()
 
-        let fromData = try VRMLoaderCore.loadMetadata(data: glb)
+        let fromData = try await VRMLoaderCore.loadMetadata(data: glb)
         #expect(fromData.version == .vrm1(specVersion: "1.0"))
         #expect(fromData.meta.name == "Test Avatar")
         #expect(fromData.meta.version == "1.2")
@@ -115,18 +115,18 @@ struct VRMMetadataAndValidatorTests {
         try glb.write(to: tempURL)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
-        let fromURL = try VRMLoaderCore.loadMetadata(contentsOf: tempURL)
+        let fromURL = try await VRMLoaderCore.loadMetadata(contentsOf: tempURL)
         #expect(fromURL == fromData)
 
-        let doc = try VRMLoaderCore.load(data: glb)
+        let doc = try await VRMLoaderCore.load(data: glb)
         #expect(doc.readThumbnailImageData() == Self.samplePNGData)
         #expect(doc.readThumbnailImage()?.mimeType == "image/png")
     }
 
     @Test("Valid minimal VRM 1.0 passes VRMValidator cleanly")
-    func testValidDocumentPassesValidation() throws {
+    func testValidDocumentPassesValidation() async throws {
         let glb = try makeValidVRM1GLB()
-        let doc = try VRMLoaderCore.load(data: glb)
+        let doc = try await VRMLoaderCore.load(data: glb)
         let report = VRMValidator.validate(doc)
         #expect(report.isValid)
         #expect(report.errors.isEmpty)
@@ -229,9 +229,9 @@ struct VRMMetadataAndValidatorTests {
     }
 
     @Test("VRMValidator detects out-of-bounds expression morph target and material binds")
-    func testExpressionBoundsValidation() throws {
+    func testExpressionBoundsValidation() async throws {
         let glb = try makeValidVRM1GLB()
-        let base = try VRMLoaderCore.load(data: glb)
+        let base = try await VRMLoaderCore.load(data: glb)
         let doc = VRMDocument(
             version: base.version,
             gltf: base.gltf,
@@ -260,19 +260,19 @@ struct VRMMetadataAndValidatorTests {
     }
 
     @Test("loadMetadata(contentsOf:) aligns error handling with load(contentsOf:) and loadMetadata(data:)")
-    func testLoadMetadataContentsOfErrorHandling() throws {
+    func testLoadMetadataContentsOfErrorHandling() async throws {
         let missingURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("non_existent_vrm_\(UUID().uuidString).vrm")
-        #expect(throws: (any Error).self) {
-            _ = try VRMLoaderCore.loadMetadata(contentsOf: missingURL)
+        await #expect(throws: (any Error).self) {
+            _ = try await VRMLoaderCore.loadMetadata(contentsOf: missingURL)
         }
 
         let invalidGLBURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("invalid_glb_\(UUID().uuidString).vrm")
         try Data([0x00, 0x01, 0x02, 0x03]).write(to: invalidGLBURL)
         defer { try? FileManager.default.removeItem(at: invalidGLBURL) }
-        #expect(throws: VRMError.invalidGLB(.truncatedHeader)) {
-            _ = try VRMLoaderCore.loadMetadata(contentsOf: invalidGLBURL)
+        await #expect(throws: VRMError.invalidGLB(.truncatedHeader)) {
+            _ = try await VRMLoaderCore.loadMetadata(contentsOf: invalidGLBURL)
         }
 
         let invalidJSONGLB = GLBWriter.write(json: Data("{bad json".utf8), binary: nil)
@@ -281,7 +281,7 @@ struct VRMMetadataAndValidatorTests {
         try invalidJSONGLB.write(to: invalidJSONURL)
         defer { try? FileManager.default.removeItem(at: invalidJSONURL) }
         do {
-            _ = try VRMLoaderCore.loadMetadata(contentsOf: invalidJSONURL)
+            _ = try await VRMLoaderCore.loadMetadata(contentsOf: invalidJSONURL)
             Issue.record("Expected VRMError.invalidJSON")
         } catch let error as VRMError {
             guard case .invalidJSON = error else {
@@ -295,8 +295,8 @@ struct VRMMetadataAndValidatorTests {
             .appendingPathComponent("no_vrm_ext_\(UUID().uuidString).vrm")
         try noVRMGLB.write(to: noVRMURL)
         defer { try? FileManager.default.removeItem(at: noVRMURL) }
-        #expect(throws: VRMError.missingVRMExtension) {
-            _ = try VRMLoaderCore.loadMetadata(contentsOf: noVRMURL)
+        await #expect(throws: VRMError.missingVRMExtension) {
+            _ = try await VRMLoaderCore.loadMetadata(contentsOf: noVRMURL)
         }
     }
 }

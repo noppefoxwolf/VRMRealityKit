@@ -7,7 +7,7 @@ import Testing
 struct VRMExporterAndSpringBoneFilterTests {
 
     @Test("VRMExporter.exportVRM1 re-bakes VRM 0.x node transforms, vertices, normals, and IBMs to VRM 1.0 (+Z)")
-    func testVRM0BinaryRebakeOnExport() throws {
+    func testVRM0BinaryRebakeOnExport() async throws {
         // Build a minimal VRM 0.x GLB with 1 triangle (POS + NORM), 1 IBM, and 1 node translation (1, 2, 3)
         var bin = Data()
         func appendFloats(_ values: [Float]) {
@@ -79,7 +79,7 @@ struct VRMExporterAndSpringBoneFilterTests {
         ]
 
         let glb0 = GLBWriter.write(json: try JSONSerialization.data(withJSONObject: json), binary: bin)
-        let doc0 = try VRMLoaderCore.load(data: glb0)
+        let doc0 = try await VRMLoaderCore.load(data: glb0)
         #expect(doc0.requiresVRM0CoordinateConversion == true)
 
         // Verify VRM/UnlitTransparentZWrite migrated to .mtoon with transparentWithZWrite == true (per UniVRM)
@@ -95,7 +95,7 @@ struct VRMExporterAndSpringBoneFilterTests {
 
         // Export to VRM 1.0 and reload
         let glb1 = try VRMExporter.exportVRM1(document: doc0)
-        let doc1 = try VRMLoaderCore.load(data: glb1)
+        let doc1 = try await VRMLoaderCore.load(data: glb1)
         #expect(doc1.requiresVRM0CoordinateConversion == false)
 
         // Node translation re-baked: (1, 2, 3) -> (-1, 2, -3)

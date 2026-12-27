@@ -13,7 +13,7 @@ import VRMCore
 import VRMCore_SwiftUI
 import SwiftUI
 
-let preview = try VRMLoaderCore.loadMetadata(contentsOf: vrmURL)
+let preview = try await VRMLoaderCore.loadMetadata(contentsOf: vrmURL)
 print(preview.meta.name, preview.meta.authors, preview.meta.licenseURL ?? "")
 
 // Decode thumbnail to SwiftUI.Image (or CGImage via makeThumbnailCGImage())
@@ -30,7 +30,7 @@ if let image = preview.thumbnailImage() {
 
 ```swift
 // From Data
-let preview = try VRMLoaderCore.loadMetadata(data: vrmData)
+let preview = try await VRMLoaderCore.loadMetadata(data: vrmData)
 
 // From an already-loaded VRMDocument (e.g., entity.vrm?.document)
 let rawBytes: Data? = document.readThumbnailImageData()
@@ -47,7 +47,7 @@ let swiftUIImage: Image? = document.thumbnailImage()      // VRMCore_SwiftUI
 ```swift
 import VRMCore
 
-let document = try VRMLoaderCore.load(contentsOf: vrmURL)
+let document = try await VRMLoaderCore.load(contentsOf: vrmURL)
 let report = VRMValidator.validate(document)
 
 if !report.isValid {

@@ -12,7 +12,7 @@ struct VRMAnimationTests {
         }
     }
 
-    @Test func loadsAndPlaysVRMAAnimationDrivingHumanoidExpressionsAndLookAt() throws {
+    @Test func loadsAndPlaysVRMAAnimationDrivingHumanoidExpressionsAndLookAt() async throws {
         // Build a real synthetic .vrma GLB binary:
         // Node 0: hips (at y=1.0, jumps to y=1.4 at t=1.0)
         // Node 1: head (rotates 0 -> +90 deg Y at t=1.0)
@@ -122,7 +122,7 @@ struct VRMAnimationTests {
           }
         }
         """
-        let doc = try VRMLoaderCore.load(data: GLBWriter.write(json: Data(avatarJSON.utf8)))
+        let doc = try await VRMLoaderCore.load(data: GLBWriter.write(json: Data(avatarJSON.utf8)))
         var pipeline = try VRMUpdatePipeline(document: doc)
 
         var player = VRMAnimationPlayer()

@@ -52,7 +52,7 @@ struct VRMBatch2ParityTests {
         #expect(abs(vrmLength(tipAfter - headAfter) - 0.05) < 1e-4)
     }
 
-    @Test func springBoneNonDirectChildBoneAxisAndVRM0MultiBranchMigration() throws {
+    @Test func springBoneNonDirectChildBoneAxisAndVRM0MultiBranchMigration() async throws {
         // Non-direct descendant: Node 0 (head) -> Node 1 (intermediate offset) -> Node 2 (tail)
         var graph = VRMNodeGraph(
             restTransforms: [
@@ -107,7 +107,7 @@ struct VRMBatch2ParityTests {
           }
         }
         """
-        let doc = try VRMLoaderCore.load(data: GLBWriter.write(json: Data(json.utf8)))
+        let doc = try await VRMLoaderCore.load(data: GLBWriter.write(json: Data(json.utf8)))
         #expect(doc.springBone.springs.count == 2)
         let jointLists = doc.springBone.springs.map { $0.joints.map(\.node) }
         #expect(jointLists.contains([1, 2]))

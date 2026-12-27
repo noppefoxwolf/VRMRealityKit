@@ -125,9 +125,7 @@ public extension Entity {
         data: Data,
         configuration: VRMConfiguration = .default
     ) async throws -> Entity {
-        let document = try await Task.detached(priority: .userInitiated) {
-            try VRMLoaderCore.load(data: data)
-        }.value
+        let document = try await VRMLoaderCore.load(data: data)
         return try await loadVRM(document: document, configuration: configuration)
     }
 

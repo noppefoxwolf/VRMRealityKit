@@ -3,7 +3,8 @@ import VRMGLTF
 
 /// Loads `.vrm` binary data (both VRM 0.x and VRM 1.0) and normalizes it into a unified `VRMDocument`.
 public enum VRMLoaderCore {
-    public static func load(data: Data) throws -> VRMDocument {
+    public static func load(data: Data) async throws -> VRMDocument {
+        try Task.checkCancellation()
         let glb: GLBContainer
         do {
             glb = try GLBParser.parse(data)
@@ -11,6 +12,7 @@ public enum VRMLoaderCore {
             throw VRMError.invalidGLB(error)
         }
 
+        try Task.checkCancellation()
         let gltf = try decodeGLTF(from: glb.jsonChunk)
 
         let supportedExtensions: Set<String> = [
@@ -42,16 +44,18 @@ public enum VRMLoaderCore {
         throw VRMError.missingVRMExtension
     }
 
-    public static func load(contentsOf url: URL) throws -> VRMDocument {
+    public static func load(contentsOf url: URL) async throws -> VRMDocument {
+        try Task.checkCancellation()
         let data = try Data(contentsOf: url)
-        return try load(data: data)
+        return try await load(data: data)
     }
 
     // MARK: - Lightweight Metadata & Thumbnail Pre-Load
 
     /// Extracts VRM version, metadata, and raw thumbnail image bytes from `.vrm` data
     /// without building full humanoid, material, expression, constraint, or SpringBone structures.
-    public static func loadMetadata(data: Data) throws -> VRMMetadataPreview {
+    public static func loadMetadata(data: Data) async throws -> VRMMetadataPreview {
+        try Task.checkCancellation()
         let glb: GLBContainer
         do {
             glb = try GLBParser.parse(data)
@@ -59,6 +63,7 @@ public enum VRMLoaderCore {
             throw VRMError.invalidGLB(error)
         }
 
+        try Task.checkCancellation()
         let gltf = try decodeGLTF(from: glb.jsonChunk)
 
         let (version, meta) = try extractVersionAndMeta(from: gltf)
@@ -82,7 +87,8 @@ public enum VRMLoaderCore {
 
     /// Extracts VRM version, metadata, and raw thumbnail image bytes from a local `.vrm` file URL,
     /// reading only the GLB JSON chunk and the thumbnail's `bufferView` byte range from disk.
-    public static func loadMetadata(contentsOf url: URL) throws -> VRMMetadataPreview {
+    public static func loadMetadata(contentsOf url: URL) async throws -> VRMMetadataPreview {
+        try Task.checkCancellation()
         let layout: GLBChunkLayout
         do {
             layout = try GLBParser.parseChunkLayout(contentsOf: url)
@@ -93,6 +99,7 @@ public enum VRMLoaderCore {
             throw error
         }
 
+        try Task.checkCancellation()
         let gltf = try decodeGLTF(from: layout.jsonChunk)
 
         let (version, meta) = try extractVersionAndMeta(from: gltf)

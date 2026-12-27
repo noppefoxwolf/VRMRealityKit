@@ -18,7 +18,7 @@ struct VRMUpdatePipelineTests {
         return out
     }
 
-    @Test func executesOfficialVRM1UpdateOrderEndToEnd() throws {
+    @Test func executesOfficialVRM1UpdateOrderEndToEnd() async throws {
         // Node 0: Hips, Node 1: Head (child of 0), Node 2: LeftEye (child of 1),
         // Node 3: HairRoot (child of 1), Node 4: HairTip (child of 3),
         // Node 5: ConstrainedNode (follows Head rotation at 0.5 weight)
@@ -85,7 +85,7 @@ struct VRMUpdatePipelineTests {
         }
         """
 
-        let doc = try VRMLoaderCore.load(data: makeGLB(json: json))
+        let doc = try await VRMLoaderCore.load(data: makeGLB(json: json))
         var pipeline = try VRMUpdatePipeline(document: doc)
 
         // 1. Pose head +60 deg Y

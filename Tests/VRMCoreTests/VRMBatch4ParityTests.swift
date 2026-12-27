@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Batch 4 glTF Extensions, Sparse Int, COLOR_0 & PBR/UV (#19-#21) Parity Tests")
 struct VRMBatch4ParityTests {
-    @Test func rejectsUnsupportedExtensionsRequiredPerGLTF2Spec() throws {
+    @Test func rejectsUnsupportedExtensionsRequiredPerGLTF2Spec() async throws {
         let json = """
         {
           "asset": { "version": "2.0" },
@@ -21,8 +21,8 @@ struct VRMBatch4ParityTests {
         }
         """
         let glb = GLBWriter.write(json: Data(json.utf8))
-        #expect(throws: VRMError.unsupportedRequiredExtensions(["KHR_draco_mesh_compression"])) {
-            _ = try VRMLoaderCore.load(data: glb)
+        await #expect(throws: VRMError.unsupportedRequiredExtensions(["KHR_draco_mesh_compression"])) {
+            _ = try await VRMLoaderCore.load(data: glb)
         }
     }
 
@@ -82,7 +82,7 @@ struct VRMBatch4ParityTests {
         #expect(colors[1] == SIMD4<Float>(0.0, 0.25, 1.0, 1.0))
     }
 
-    @Test func decodesStandardMaterialOcclusionTextureTransformAndVRM0UVFlip() throws {
+    @Test func decodesStandardMaterialOcclusionTextureTransformAndVRM0UVFlip() async throws {
         let vrm1JSON = """
         {
           "asset": { "version": "2.0" },
@@ -110,7 +110,7 @@ struct VRMBatch4ParityTests {
           }
         }
         """
-        let doc1 = try VRMLoaderCore.load(data: GLBWriter.write(json: Data(vrm1JSON.utf8)))
+        let doc1 = try await VRMLoaderCore.load(data: GLBWriter.write(json: Data(vrm1JSON.utf8)))
         if case .pbr(let std) = doc1.materials[0] {
             #expect(std.occlusionTextureIndex == 1)
             #expect(abs(std.occlusionStrength - 0.65) < 1e-5)
@@ -148,7 +148,7 @@ struct VRMBatch4ParityTests {
           }
         }
         """
-        let doc0 = try VRMLoaderCore.load(data: GLBWriter.write(json: Data(vrm0JSON.utf8)))
+        let doc0 = try await VRMLoaderCore.load(data: GLBWriter.write(json: Data(vrm0JSON.utf8)))
         let bind = doc0.expressions[.preset(.happy)]?.textureTransformBinds.first
         #expect(bind != nil)
         #expect(abs((bind?.offset.x ?? 0) - 0.1) < 1e-5)
