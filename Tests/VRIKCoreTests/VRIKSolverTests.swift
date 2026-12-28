@@ -479,6 +479,23 @@ struct VRIKSolverTests {
         #expect(relaxedAngle < overheadAngle)
     }
 
+    @Test func closeRangeForwardHandPrefersElbowFlexionOverShoulderProtraction() {
+        var pose = makeHumanoidPose()
+        var solver = VRIKSolver()
+
+        // Hand brought close in front of the chest: well within elbow reach,
+        // so the clavicle should barely protract compared to an extended overhead reach.
+        let closeForwardTargets = VRIKTargets(
+            head: VRIKTarget(position: SIMD3<Float>(0, 1.55, 0)),
+            leftHand: VRIKTarget(position: SIMD3<Float>(0.16, 1.26, 0.28))
+        )
+        solver.solve(pose: &pose, targets: closeForwardTargets, deltaTime: 1.0 / 60.0)
+        let closeShoulderAngle = pose.localTransforms[pose.nodeIndex(for: .leftShoulder)!].rotation.angle
+        let solvedHand = pose.modelPosition(of: .leftHand)!
+        #expect(vrikLength(solvedHand - SIMD3<Float>(0.16, 1.26, 0.28)) < 0.015)
+        #expect(closeShoulderAngle < 0.05)
+    }
+
     @Test func elbowDropsNaturallyForForwardSelfiePose() {
         var pose = makeHumanoidPose()
         var solver = VRIKSolver()

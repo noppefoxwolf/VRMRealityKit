@@ -310,27 +310,48 @@ public struct VRIKSolver: Sendable, Equatable {
         // First ~30° (setting phase) is glenohumeral only; beyond that, shoulder contributes ~1/3 (2:1 ratio)
         // clamped to physiological clavicle elevation/protraction (`maxShoulderAngle`).
         // Clavicle depresses much less than it elevates/protracts, so attenuate downward-only depression
-        // when the arm is simply hanging at the avatar's side.
+        // when the arm is simply hanging at the avatar's side. Also weight follow by arm reach ratio
+        // and overhead elevation so close-range elbow bends don't over-drive the clavicle forward.
         if configuration.shoulderFollowWeight > 1e-4,
            let shoulderPos = pose.modelPosition(of: shoulder),
-           let upperPos = pose.modelPosition(of: upperArm) {
+           let upperPos = pose.modelPosition(of: upperArm),
+           let lowerPos = pose.modelPosition(of: lowerArm),
+           let handPos = pose.modelPosition(of: hand) {
             let restDir = vrikNormalize(upperPos - shoulderPos)
             let rawToTarget = vrikNormalize(targetPos - shoulderPos, fallback: restDir)
             let dampedY = rawToTarget.y < 0 ? rawToTarget.y * 0.25 : rawToTarget.y
-            let toTarget = vrikNormalize(SIMD3<Float>(rawToTarget.x, dampedY, rawToTarget.z), fallback: restDir)
+            let forwardAxis = -restBendDirection
+            let forwardComp = vrikDot(rawToTarget, forwardAxis)
+            let dampedRaw: SIMD3<Float>
+            if forwardComp > 0 {
+                // Attenuate forward protraction from T-pose so bringing hands in front of the chest
+                // prefers elbow flexion over pushing the clavicle forward.
+                let adjusted = rawToTarget - forwardAxis * (forwardComp * 0.45)
+                dampedRaw = SIMD3<Float>(adjusted.x, dampedY, adjusted.z)
+            } else {
+                dampedRaw = SIMD3<Float>(rawToTarget.x, dampedY, rawToTarget.z)
+            }
+            let toTarget = vrikNormalize(dampedRaw, fallback: restDir)
             let fullShoulderDelta = VRIKQuaternion(from: restDir, to: toTarget)
             let totalAngle = fullShoulderDelta.angle
             let settingPhase = max(configuration.shoulderSettingPhaseAngle, 0)
             if totalAngle > settingPhase {
-                let excessAngle = totalAngle - settingPhase
-                let desiredShoulderAngle = min(
-                    excessAngle * vrikClamp(configuration.shoulderFollowWeight * target.positionWeight, min: 0, max: 0.5),
-                    max(configuration.maxShoulderAngle, 0)
-                )
-                let t = vrikClamp(desiredShoulderAngle / totalAngle, min: 0, max: 1)
-                let shoulderDelta = VRIKQuaternion.slerp(.identity, fullShoulderDelta, t: t)
-                pose.applyModelDeltaRotation(shoulderDelta, to: shoulder)
-                pose.updateForwardKinematics()
+                let armLength = max(vrikLength(lowerPos - upperPos) + vrikLength(handPos - lowerPos), 1e-4)
+                let reachRatio = vrikLength(targetPos - upperPos) / armLength
+                let reachFactor = vrikClamp((reachRatio - 0.60) / 0.38, min: 0, max: 1)
+                let elevationFactor = vrikClamp((rawToTarget.y - 0.25) / 0.55, min: 0, max: 1)
+                let engagement = max(reachFactor, elevationFactor)
+                if engagement > 1e-4 {
+                    let excessAngle = totalAngle - settingPhase
+                    let desiredShoulderAngle = min(
+                        excessAngle * vrikClamp(configuration.shoulderFollowWeight * target.positionWeight, min: 0, max: 0.5) * engagement,
+                        max(configuration.maxShoulderAngle, 0)
+                    )
+                    let t = vrikClamp(desiredShoulderAngle / totalAngle, min: 0, max: 1)
+                    let shoulderDelta = VRIKQuaternion.slerp(.identity, fullShoulderDelta, t: t)
+                    pose.applyModelDeltaRotation(shoulderDelta, to: shoulder)
+                    pose.updateForwardKinematics()
+                }
             }
         }
 
